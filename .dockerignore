@@ -1,0 +1,23 @@
+# Git
+.git
+.gitignore
+
+# Environment
+.env
+.env.*
+.netrc
+
+# Build artifacts
+bin/
+vihi-feed-service
+coverage.out
+coverage.html
+
+# IDEs
+.vscode/
+.idea/
+.DS_Store
+
+# Docker
+Dockerfile
+docker-compose.yml

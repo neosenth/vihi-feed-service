@@ -1,0 +1,126 @@
+# vihi-feed-service
+
+Personalized video feed service for the Vihi platform. Provides For You Page (FYP), Following, Nearby, and Trending feeds with ML-powered recommendations.
+
+## Features
+
+- **For You Page (FYP)**: Personalized recommendations based on:
+  - Location proximity
+  - Content similarity (hashtags, sounds, categories)
+  - User engagement patterns
+  - Collaborative filtering
+
+- **Following Feed**: Videos from followed creators, ranked by recency and engagement
+
+- **Nearby Feed**: Location-based video discovery using PostGIS
+
+- **Trending Feed**: Time-based trending videos (hourly, daily, weekly)
+
+- **Discovery Feeds**: Category, hashtag, and sound-based feeds
+
+## Architecture
+
+```
+vihi-feed-service
+├── cmd/server/           # Application entry point
+├── internal/
+│   ├── config/           # Configuration management
+│   ├── handler/          # Connect-RPC handlers
+│   ├── service/          # Business logic
+│   ├── repository/       # Database operations
+│   ├── cache/            # Redis caching layer
+│   ├── consumer/         # Kafka event consumers
+│   ├── models/           # Domain models
+│   └── middleware/       # Auth and logging
+├── migrations/           # Database migrations
+└── pkg/                  # Shared utilities
+```
+
+## Prerequisites
+
+- Go 1.23+
+- PostgreSQL 16+ with PostGIS extension
+- Redis 7+
+- Kafka (for event consumption)
+
+## Setup
+
+1. Copy environment file:
+   ```bash
+   cp env.example .env
+   ```
+
+2. Update `.env` with your configuration
+
+3. Run database migrations:
+   ```bash
+   make migrate-up
+   ```
+
+4. Start the service:
+   ```bash
+   make run
+   ```
+
+## Database
+
+The service uses PostgreSQL with PostGIS for geospatial queries. Required extensions:
+- `uuid-ossp` - UUID generation
+- `postgis` - Geospatial support
+
+## API Endpoints
+
+### Main Feeds
+- `GetForYouFeed` - Personalized FYP
+- `GetFollowingFeed` - Videos from followed creators
+- `GetNearbyFeed` - Location-based feed
+- `GetTrendingFeed` - Trending videos
+
+### Discovery
+- `GetCategoryFeed` - Videos by category
+- `GetSoundFeed` - Videos using a sound
+- `GetHashtagFeed` - Videos with hashtag
+- `GetCreatorFeed` - Videos from creator
+
+### User Controls
+- `UpdateLocation` - Update user location
+- `MarkVideoSeen` - Track seen videos
+- `HideVideo` - Hide from feeds
+- `NotInterested` - Block content type
+- `RefreshFeed` - Force feed refresh
+
+## ML Integration
+
+The service is designed to integrate with:
+- **vihi-feed-ml**: Recommendation scoring service
+- **vihi-video-ml**: Video feature extraction
+
+When `FEED_ML_ENABLED=true`, the service calls the ML service for advanced recommendations.
+
+## Caching Strategy
+
+- FYP: 2 minute TTL
+- Following: 5 minute TTL
+- Nearby: 10 minute TTL
+- Trending: 15 minute TTL
+
+## Development
+
+```bash
+# Run locally
+make run
+
+# Run tests
+make test
+
+# Build binary
+make build
+
+# Build Docker image
+make docker-build
+```
+
+## License
+
+Proprietary - Neosenth
+

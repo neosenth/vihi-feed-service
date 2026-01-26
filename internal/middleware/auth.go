@@ -1,0 +1,90 @@
+package middleware
+
+import (
+	"context"
+	"errors"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
+)
+
+// Context key for user ID
+type contextKey string
+
+const userIDKey contextKey = "user_id"
+
+// Headers set by the gateway after JWT validation
+const (
+	HeaderUserID        = "X-User-ID"
+	HeaderAuthenticated = "X-Authenticated"
+)
+
+// Headers for service-to-service communication
+const (
+	HeaderServiceName = "X-Service-Name" // Name of the calling service
+)
+
+// AuthInterceptor extracts user ID from request metadata
+// Also supports internal RPCs (service-to-service only)
+func AuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
+	return func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			procedure := req.Spec().Procedure
+
+			// Check if this is an internal-only endpoint (service-to-service only)
+			if cfg.Service.InternalEndpoints[procedure] {
+				// Internal endpoint - validate service header
+				serviceName := req.Header().Get(HeaderServiceName)
+				if serviceName == "" {
+					return nil, connect.NewError(
+						connect.CodePermissionDenied,
+						errors.New("internal endpoint - service header required"),
+					)
+				}
+
+				// Block if request has gateway auth headers (means it came via gateway routing)
+				// Gateway auth headers indicate the request was routed through the gateway
+				// Internal endpoints should only be accessible via direct service-to-service calls
+				userID := req.Header().Get(HeaderUserID)
+				authenticated := req.Header().Get(HeaderAuthenticated)
+				if userID != "" || authenticated != "" {
+					return nil, connect.NewError(
+						connect.CodePermissionDenied,
+						errors.New("internal endpoint - cannot be accessed via gateway"),
+					)
+				}
+
+				// Internal endpoint - skip user authentication
+				// Service-to-service calls don't need user context
+				return next(ctx, req)
+			}
+
+			// All other endpoints require user authentication via gateway
+			// Extract user_id from headers (set by gateway after JWT validation)
+			userID := req.Header().Get(HeaderUserID)
+			if userID != "" {
+				if uid, err := uuid.Parse(userID); err == nil {
+					ctx = context.WithValue(ctx, userIDKey, uid)
+				}
+			}
+			return next(ctx, req)
+		}
+	}
+}
+
+// GetUserID extracts user ID from context
+func GetUserID(ctx context.Context) (uuid.UUID, bool) {
+	userID, ok := ctx.Value(userIDKey).(uuid.UUID)
+	return userID, ok
+}
+
+// MustGetUserID extracts user ID from context or returns zero UUID
+func MustGetUserID(ctx context.Context) uuid.UUID {
+	userID, ok := GetUserID(ctx)
+	if !ok {
+		return uuid.Nil
+	}
+	return userID
+}

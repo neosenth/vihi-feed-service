@@ -1,0 +1,649 @@
+package service
+
+import (
+	"context"
+	"log"
+	"math"
+	"time"
+
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
+	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	"github.com/google/uuid"
+)
+
+// FeedService handles feed generation and management
+type FeedService struct {
+	feedRepo       *repository.FeedRepository
+	locationRepo   *repository.LocationRepository
+	videoScoreRepo *repository.VideoScoreRepository
+	cache          *cache.FeedCache
+	mlClient       *mlclient.Client
+	config         *config.FeedSettings
+}
+
+// NewFeedService creates a new feed service
+func NewFeedService(
+	feedRepo *repository.FeedRepository,
+	locationRepo *repository.LocationRepository,
+	videoScoreRepo *repository.VideoScoreRepository,
+	cache *cache.FeedCache,
+	mlClient *mlclient.Client,
+	cfg *config.FeedSettings,
+) *FeedService {
+	return &FeedService{
+		feedRepo:       feedRepo,
+		locationRepo:   locationRepo,
+		videoScoreRepo: videoScoreRepo,
+		cache:          cache,
+		mlClient:       mlClient,
+		config:         cfg,
+	}
+}
+
+// GetForYouFeed returns personalized For You Page feed
+func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, page, pageSize int, includeSeen bool) ([]models.FeedVideo, int64, error) {
+	// Try cache first
+	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFYP); err == nil && cached != nil {
+		start := (page - 1) * pageSize
+		end := start + pageSize
+		if start >= len(cached) {
+			return nil, int64(len(cached)), nil
+		}
+		if end > len(cached) {
+			end = len(cached)
+		}
+		return cached[start:end], int64(len(cached)), nil
+	}
+
+	// Get user's engagement profile for personalization
+	profile, _ := s.feedRepo.GetUserEngagementProfile(ctx, userID)
+
+	// Get hidden content
+	hiddenVideos, _ := s.feedRepo.GetHiddenVideoIDs(ctx, userID)
+	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
+
+	// Get seen videos (for dedup)
+	var seenVideoIDs []uuid.UUID
+	if !includeSeen {
+		seenVideoIDs, _ = s.feedRepo.GetRecentSeenVideoIDs(ctx, userID, 500)
+	}
+
+	// Build candidate pool from multiple sources
+	candidates := make([]models.FeedVideo, 0, s.config.FYPSize)
+
+	// Source 1: Nearby videos (if location available)
+	if loc != nil && loc.Latitude != 0 && loc.Longitude != 0 {
+		nearbyScores, err := s.videoScoreRepo.GetNearbyVideos(ctx, loc.Latitude, loc.Longitude, s.config.DefaultNearbyRadiusKm, 30)
+		if err == nil {
+			for _, score := range nearbyScores {
+				video := s.videoScoreToFeedVideo(&score, models.FeedReasonNearby)
+				candidates = append(candidates, video)
+			}
+		}
+	}
+
+	// Source 2: Top quality videos (fallback / mixing)
+	// If ML service is available, get personalized recommendations
+	var mlVideos []*feedv1.ScoredVideo
+	var err error
+	if s.mlClient != nil {
+		// Convert exclude list
+		excludeIDs := make([]string, 0, len(hiddenVideos)+len(seenVideoIDs))
+		for _, id := range hiddenVideos {
+			excludeIDs = append(excludeIDs, id.String())
+		}
+		if !includeSeen {
+			for _, id := range seenVideoIDs {
+				excludeIDs = append(excludeIDs, id.String())
+			}
+		}
+
+		mlVideos, err = s.mlClient.GetRecommendations(ctx, userID.String(), int32(s.config.FYPSize), "fyp", excludeIDs)
+		if err != nil {
+			log.Printf("Failed to get ML recommendations: %v", err)
+			// Fallback to existing logic below will handle it
+		}
+	}
+
+	if len(mlVideos) > 0 {
+		// Hydrate videos from ML
+		videoIDs := make([]uuid.UUID, 0, len(mlVideos))
+		scoreMap := make(map[uuid.UUID]*feedv1.ScoredVideo)
+		for _, v := range mlVideos {
+			if uid, err := uuid.Parse(v.VideoId); err == nil {
+				videoIDs = append(videoIDs, uid)
+				scoreMap[uid] = v
+			}
+		}
+
+		scores, _ := s.videoScoreRepo.GetVideoScores(ctx, videoIDs)
+		// Maintain order from ML
+		for _, vid := range videoIDs {
+			if score, ok := scores[vid]; ok {
+				video := s.videoScoreToFeedVideo(score, models.FeedReasonRelevant) // New reason? Using 'relevant' or existing
+				// Override score with ML score? Or just trust order?
+				// For now trust order.
+				candidates = append(candidates, video)
+			}
+		}
+	}
+
+	// If we don't have enough candidates from ML (or it failed), fill with Trending/Quality
+	if len(candidates) < s.config.FYPSize {
+		topVideos, err := s.videoScoreRepo.GetTopVideosByQuality(ctx, 50)
+		if err == nil {
+			for _, score := range topVideos {
+				// Dedup
+				found := false
+				for _, c := range candidates {
+					if c.VideoID == score.VideoID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					video := s.videoScoreToFeedVideo(&score, models.FeedReasonTrending)
+					candidates = append(candidates, video)
+				}
+			}
+		}
+	}
+
+	// Filter out hidden/seen content
+	candidates = s.filterVideos(candidates, hiddenVideos, hiddenCreators, seenVideoIDs)
+
+	// Score and rank candidates
+	candidates = s.rankVideos(ctx, candidates, userID, loc, profile)
+
+	// Limit to feed size
+	if len(candidates) > s.config.FYPSize {
+		candidates = candidates[:s.config.FYPSize]
+	}
+
+	// Cache the result
+	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeFYP, candidates, s.config.FYPCacheTTL); err != nil {
+		log.Printf("Failed to cache FYP feed: %v", err)
+	}
+
+	// Paginate
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start >= len(candidates) {
+		return nil, int64(len(candidates)), nil
+	}
+	if end > len(candidates) {
+		end = len(candidates)
+	}
+
+	return candidates[start:end], int64(len(candidates)), nil
+}
+
+// GetFollowingFeed returns videos from followed creators
+func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, followingIDs []uuid.UUID, page, pageSize int, includeSeen bool) ([]models.FeedVideo, int64, bool, error) {
+	// Try cache first
+	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFollowing); err == nil && cached != nil {
+		start := (page - 1) * pageSize
+		end := start + pageSize
+		if start >= len(cached) {
+			return nil, int64(len(cached)), false, nil
+		}
+		if end > len(cached) {
+			end = len(cached)
+		}
+		return cached[start:end], int64(len(cached)), false, nil
+	}
+
+	if len(followingIDs) == 0 {
+		return nil, 0, false, nil
+	}
+
+	// Get videos from followed creators
+	scores, err := s.videoScoreRepo.GetVideosByCreators(ctx, followingIDs, s.config.FollowingSize*2)
+	if err != nil {
+		return nil, 0, false, errutil.WrapError(err, "failed to get following videos")
+	}
+
+	candidates := make([]models.FeedVideo, 0, len(scores))
+	for _, score := range scores {
+		video := s.videoScoreToFeedVideo(&score, models.FeedReasonFollowing)
+		candidates = append(candidates, video)
+	}
+
+	// Get seen videos
+	var seenVideoIDs []uuid.UUID
+	if !includeSeen {
+		seenVideoIDs, _ = s.feedRepo.GetRecentSeenVideoIDs(ctx, userID, 500)
+	}
+
+	// Get hidden content
+	hiddenVideos, _ := s.feedRepo.GetHiddenVideoIDs(ctx, userID)
+	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
+
+	// Filter
+	candidates = s.filterVideos(candidates, hiddenVideos, hiddenCreators, seenVideoIDs)
+
+	// Sort by recency + engagement
+	candidates = s.rankFollowingVideos(candidates)
+
+	// Limit
+	if len(candidates) > s.config.FollowingSize {
+		candidates = candidates[:s.config.FollowingSize]
+	}
+
+	// Cache
+	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeFollowing, candidates, s.config.FollowingCacheTTL); err != nil {
+		log.Printf("Failed to cache following feed: %v", err)
+	}
+
+	// Check for new content
+	hasNew := len(candidates) > 0 && time.Since(candidates[0].CreatedAt) < 24*time.Hour
+
+	// Paginate
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start >= len(candidates) {
+		return nil, int64(len(candidates)), hasNew, nil
+	}
+	if end > len(candidates) {
+		end = len(candidates)
+	}
+
+	return candidates[start:end], int64(len(candidates)), hasNew, nil
+}
+
+// GetNearbyFeed returns videos near user's location
+func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, radiusKm float64, page, pageSize int) ([]models.FeedVideo, int64, error) {
+	if loc == nil || loc.Latitude == 0 || loc.Longitude == 0 {
+		return nil, 0, errutil.ErrInvalidLocation
+	}
+
+	if radiusKm <= 0 {
+		radiusKm = s.config.DefaultNearbyRadiusKm
+	}
+	if radiusKm > s.config.MaxNearbyRadiusKm {
+		radiusKm = s.config.MaxNearbyRadiusKm
+	}
+
+	// Get nearby videos
+	scores, err := s.videoScoreRepo.GetNearbyVideos(ctx, loc.Latitude, loc.Longitude, radiusKm, s.config.NearbySize*2)
+	if err != nil {
+		return nil, 0, errutil.WrapError(err, "failed to get nearby videos")
+	}
+
+	candidates := make([]models.FeedVideo, 0, len(scores))
+	for _, score := range scores {
+		video := s.videoScoreToFeedVideo(&score, models.FeedReasonNearby)
+		// Calculate distance
+		if score.Latitude.Valid && score.Longitude.Valid {
+			video.DistanceKm = haversineDistance(loc.Latitude, loc.Longitude, score.Latitude.Float64, score.Longitude.Float64)
+		}
+		candidates = append(candidates, video)
+	}
+
+	// Get hidden content
+	hiddenVideos, _ := s.feedRepo.GetHiddenVideoIDs(ctx, userID)
+	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
+	seenVideoIDs, _ := s.feedRepo.GetRecentSeenVideoIDs(ctx, userID, 200)
+
+	// Filter
+	candidates = s.filterVideos(candidates, hiddenVideos, hiddenCreators, seenVideoIDs)
+
+	// Limit
+	if len(candidates) > s.config.NearbySize {
+		candidates = candidates[:s.config.NearbySize]
+	}
+
+	// Paginate
+	total := int64(len(candidates))
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start >= len(candidates) {
+		return nil, total, nil
+	}
+	if end > len(candidates) {
+		end = len(candidates)
+	}
+
+	return candidates[start:end], total, nil
+}
+
+// GetTrendingFeed returns trending videos
+func (s *FeedService) GetTrendingFeed(ctx context.Context, period, countryCode string, page, pageSize int) ([]models.FeedVideo, int64, error) {
+	if period == "" {
+		period = models.TrendingPeriodDaily
+	}
+
+	// Try cache first
+	if cached, err := s.cache.GetTrending(ctx, period, countryCode); err == nil && cached != nil {
+		start := (page - 1) * pageSize
+		end := start + pageSize
+		if start >= len(cached) {
+			return nil, int64(len(cached)), nil
+		}
+		if end > len(cached) {
+			end = len(cached)
+		}
+		return cached[start:end], int64(len(cached)), nil
+	}
+
+	// Get from database
+	trending, err := s.feedRepo.GetTrendingVideos(ctx, period, countryCode, s.config.TrendingSize, 0)
+	if err != nil {
+		return nil, 0, errutil.WrapError(err, "failed to get trending videos")
+	}
+
+	// Get video scores for additional data
+	videoIDs := make([]uuid.UUID, len(trending))
+	for i, t := range trending {
+		videoIDs[i] = t.VideoID
+	}
+
+	scores, _ := s.videoScoreRepo.GetVideoScores(ctx, videoIDs)
+
+	candidates := make([]models.FeedVideo, 0, len(trending))
+	for _, t := range trending {
+		var video models.FeedVideo
+		if score, ok := scores[t.VideoID]; ok {
+			video = s.videoScoreToFeedVideo(score, models.FeedReasonTrending)
+		} else {
+			video = models.FeedVideo{
+				VideoID: t.VideoID,
+				FeedReason: &models.FeedReason{
+					Type:        models.FeedReasonTrending,
+					Description: "Trending",
+				},
+			}
+		}
+		candidates = append(candidates, video)
+	}
+
+	// Cache
+	if err := s.cache.SetTrending(ctx, period, countryCode, candidates, s.config.TrendingCacheTTL); err != nil {
+		log.Printf("Failed to cache trending feed: %v", err)
+	}
+
+	// Paginate
+	total := int64(len(candidates))
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if start >= len(candidates) {
+		return nil, total, nil
+	}
+	if end > len(candidates) {
+		end = len(candidates)
+	}
+
+	return candidates[start:end], total, nil
+}
+
+// UpdateUserLocation updates user's location
+func (s *FeedService) UpdateUserLocation(ctx context.Context, userID uuid.UUID, loc *models.Location) error {
+	if loc == nil || loc.Latitude == 0 || loc.Longitude == 0 {
+		return errutil.ErrInvalidLocation
+	}
+
+	userLoc := &models.UserLocation{
+		UserID:    userID,
+		Latitude:  loc.Latitude,
+		Longitude: loc.Longitude,
+	}
+	if loc.City != "" {
+		userLoc.City.String = loc.City
+		userLoc.City.Valid = true
+	}
+	if loc.Country != "" {
+		userLoc.Country.String = loc.Country
+		userLoc.Country.Valid = true
+	}
+	if loc.CountryCode != "" {
+		userLoc.CountryCode.String = loc.CountryCode
+		userLoc.CountryCode.Valid = true
+	}
+	if loc.PlaceName != "" {
+		userLoc.PlaceName.String = loc.PlaceName
+		userLoc.PlaceName.Valid = true
+	}
+
+	if err := s.locationRepo.UpsertUserLocation(ctx, userLoc); err != nil {
+		return errutil.WrapError(err, "failed to update location")
+	}
+
+	// Cache location
+	if err := s.cache.SetUserLocation(ctx, userID, loc, 1*time.Hour); err != nil {
+		log.Printf("Failed to cache user location: %v", err)
+	}
+
+	// Invalidate nearby feed
+	s.cache.InvalidateFeed(ctx, userID, models.FeedTypeNearby)
+
+	return nil
+}
+
+// MarkVideoSeen marks a video as seen
+func (s *FeedService) MarkVideoSeen(ctx context.Context, userID, videoID uuid.UUID, watchTimeMs int, watchPercentage float64) error {
+	seen := &models.SeenVideo{
+		UserID:          userID,
+		VideoID:         videoID,
+		WatchTimeMs:     watchTimeMs,
+		WatchPercentage: watchPercentage,
+	}
+	return s.feedRepo.MarkVideoSeen(ctx, seen)
+}
+
+// BatchMarkVideosSeen marks multiple videos as seen
+func (s *FeedService) BatchMarkVideosSeen(ctx context.Context, videos []models.SeenVideo) (int, error) {
+	if err := s.feedRepo.BatchMarkVideosSeen(ctx, videos); err != nil {
+		return 0, err
+	}
+	return len(videos), nil
+}
+
+// HideVideo hides a video from user's feeds
+func (s *FeedService) HideVideo(ctx context.Context, userID uuid.UUID, videoID, reason string) error {
+	hidden := &models.HiddenContent{
+		UserID:      userID,
+		ContentType: models.ContentTypeVideo,
+		ContentID:   videoID,
+	}
+	if reason != "" {
+		hidden.Reason.String = reason
+		hidden.Reason.Valid = true
+	}
+	return s.feedRepo.HideContent(ctx, hidden)
+}
+
+// NotInterested marks content as not interested
+func (s *FeedService) NotInterested(ctx context.Context, userID uuid.UUID, contentType, contentID, reason string) error {
+	hidden := &models.HiddenContent{
+		UserID:      userID,
+		ContentType: contentType,
+		ContentID:   contentID,
+	}
+	if reason != "" {
+		hidden.Reason.String = reason
+		hidden.Reason.Valid = true
+	}
+
+	if err := s.feedRepo.HideContent(ctx, hidden); err != nil {
+		return err
+	}
+
+	// Invalidate all feeds to apply the change
+	return s.cache.InvalidateAllFeeds(ctx, userID)
+}
+
+// RefreshFeed forces a feed refresh
+func (s *FeedService) RefreshFeed(ctx context.Context, userID uuid.UUID, feedType string) error {
+	return s.cache.InvalidateFeed(ctx, userID, feedType)
+}
+
+// Helper methods
+
+func (s *FeedService) videoScoreToFeedVideo(score *models.VideoScore, reasonType string) models.FeedVideo {
+	video := models.FeedVideo{
+		VideoID:       score.VideoID,
+		CreatorID:     score.CreatorID,
+		ViewCount:     score.ViewCount,
+		LikeCount:     score.LikeCount,
+		CommentCount:  score.CommentCount,
+		ShareCount:    score.ShareCount,
+		BookmarkCount: score.BookmarkCount,
+		CreatedAt:     score.CreatedAt,
+		FeedReason: &models.FeedReason{
+			Type: reasonType,
+			Scores: map[string]float64{
+				"quality":    score.QualityScore,
+				"engagement": score.EngagementRate,
+			},
+		},
+	}
+	if score.Latitude.Valid && score.Longitude.Valid {
+		video.Location = &models.Location{
+			Latitude:  score.Latitude.Float64,
+			Longitude: score.Longitude.Float64,
+		}
+	}
+	return video
+}
+
+func (s *FeedService) filterVideos(videos []models.FeedVideo, hiddenVideos, hiddenCreators, seenVideos []uuid.UUID) []models.FeedVideo {
+	hiddenVideoSet := make(map[uuid.UUID]bool, len(hiddenVideos))
+	for _, id := range hiddenVideos {
+		hiddenVideoSet[id] = true
+	}
+
+	hiddenCreatorSet := make(map[uuid.UUID]bool, len(hiddenCreators))
+	for _, id := range hiddenCreators {
+		hiddenCreatorSet[id] = true
+	}
+
+	seenSet := make(map[uuid.UUID]bool, len(seenVideos))
+	for _, id := range seenVideos {
+		seenSet[id] = true
+	}
+
+	result := make([]models.FeedVideo, 0, len(videos))
+	for _, v := range videos {
+		if hiddenVideoSet[v.VideoID] {
+			continue
+		}
+		if hiddenCreatorSet[v.CreatorID] {
+			continue
+		}
+		if seenSet[v.VideoID] {
+			continue
+		}
+		result = append(result, v)
+	}
+	return result
+}
+
+func (s *FeedService) rankVideos(ctx context.Context, videos []models.FeedVideo, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedVideo {
+	// Simple scoring for now - will be replaced with ML service
+	for i := range videos {
+		score := 0.0
+
+		// Engagement score
+		if videos[i].ViewCount > 0 {
+			engagementRate := float64(videos[i].LikeCount+videos[i].CommentCount+videos[i].ShareCount) / float64(videos[i].ViewCount)
+			score += engagementRate * s.config.EngagementWeight * 100
+		}
+
+		// Location score
+		if loc != nil && videos[i].Location != nil {
+			dist := videos[i].DistanceKm
+			if dist == 0 && videos[i].Location.Latitude != 0 {
+				dist = haversineDistance(loc.Latitude, loc.Longitude, videos[i].Location.Latitude, videos[i].Location.Longitude)
+				videos[i].DistanceKm = dist
+			}
+			locScore := locationScore(dist)
+			score += locScore * s.config.LocationWeight * 100
+		}
+
+		// Recency score
+		age := time.Since(videos[i].CreatedAt).Hours()
+		recencyScore := 1.0 / (1.0 + age/24.0) // Decay over days
+		score += recencyScore * s.config.RecencyWeight * 100
+
+		if videos[i].FeedReason != nil {
+			videos[i].FeedReason.Scores["total"] = score
+		}
+	}
+
+	// Sort by score (simple bubble sort for now)
+	for i := 0; i < len(videos); i++ {
+		for j := i + 1; j < len(videos); j++ {
+			iScore := 0.0
+			jScore := 0.0
+			if videos[i].FeedReason != nil {
+				iScore = videos[i].FeedReason.Scores["total"]
+			}
+			if videos[j].FeedReason != nil {
+				jScore = videos[j].FeedReason.Scores["total"]
+			}
+			if jScore > iScore {
+				videos[i], videos[j] = videos[j], videos[i]
+			}
+		}
+	}
+
+	return videos
+}
+
+func (s *FeedService) rankFollowingVideos(videos []models.FeedVideo) []models.FeedVideo {
+	// Sort by creation time (most recent first) with engagement boost
+	for i := 0; i < len(videos); i++ {
+		for j := i + 1; j < len(videos); j++ {
+			// Compare by time, but give boost to highly engaged videos
+			iTime := videos[i].CreatedAt.Unix()
+			jTime := videos[j].CreatedAt.Unix()
+
+			// Engagement boost: add virtual seconds for engagement
+			if videos[i].ViewCount > 0 {
+				engRate := float64(videos[i].LikeCount) / float64(videos[i].ViewCount)
+				iTime += int64(engRate * 3600) // Up to 1 hour boost
+			}
+			if videos[j].ViewCount > 0 {
+				engRate := float64(videos[j].LikeCount) / float64(videos[j].ViewCount)
+				jTime += int64(engRate * 3600)
+			}
+
+			if jTime > iTime {
+				videos[i], videos[j] = videos[j], videos[i]
+			}
+		}
+	}
+	return videos
+}
+
+// locationScore returns a score based on distance
+func locationScore(distanceKm float64) float64 {
+	if distanceKm < 50 {
+		return 1.0
+	} else if distanceKm < 200 {
+		return 0.7
+	} else if distanceKm < 1000 {
+		return 0.4
+	}
+	return 0.1
+}
+
+// haversineDistance calculates distance between two points in km
+func haversineDistance(lat1, lon1, lat2, lon2 float64) float64 {
+	const R = 6371.0 // Earth radius in km
+
+	dLat := (lat2 - lat1) * math.Pi / 180.0
+	dLon := (lon2 - lon1) * math.Pi / 180.0
+
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) +
+		math.Cos(lat1*math.Pi/180.0)*math.Cos(lat2*math.Pi/180.0)*
+			math.Sin(dLon/2)*math.Sin(dLon/2)
+	c := 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
+
+	return R * c
+}

@@ -1,0 +1,212 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"connectrpc.com/connect"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
+	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
+	"github.com/jmoiron/sqlx"
+	_ "github.com/lib/pq"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+)
+
+func main() {
+	log.Println("Starting vihi-feed-service...")
+
+	// Load configuration
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("Failed to load configuration: %v", err)
+	}
+
+	log.Printf("Environment: %s", cfg.Service.Environment)
+
+	// Connect to PostgreSQL
+	db, err := connectDB(cfg.Database)
+	if err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	defer db.Close()
+	log.Println("Connected to PostgreSQL")
+
+	// Connect to Redis
+	redisClient := connectRedis(cfg.Redis)
+	defer redisClient.Close()
+
+	// Verify Redis connection
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := redisClient.Ping(ctx).Err(); err != nil {
+		log.Fatalf("Failed to connect to Redis: %v", err)
+	}
+	log.Println("Connected to Redis")
+
+	// Initialize repositories
+	feedRepo := repository.NewFeedRepository(db)
+	locationRepo := repository.NewLocationRepository(db)
+	videoScoreRepo := repository.NewVideoScoreRepository(db)
+
+	// Initialize consumers
+	eventsConsumer := consumer.NewEventsConsumer(&cfg.Kafka, videoScoreRepo, feedRepo)
+
+	// Start consumers in background
+	go eventsConsumer.Start(context.Background())
+	defer eventsConsumer.Stop()
+
+	// Initialize cache
+	feedCache := cache.NewFeedCache(redisClient)
+
+	// Initialize ML client
+	mlClient := mlclient.NewClient(&cfg.FeedML)
+
+	// Initialize service
+	feedService := service.NewFeedService(
+		feedRepo,
+		locationRepo,
+		videoScoreRepo,
+		feedCache,
+		mlClient,
+		&cfg.Feed,
+	)
+
+	// Initialize handler
+	feedHandler := handler.NewFeedHandler(feedService)
+	internalFeedHandler := handler.NewInternalFeedServiceHandler(feedService)
+
+	// Create interceptors
+	interceptors := connect.WithInterceptors(
+		middleware.AuthInterceptor(cfg),
+	)
+
+	// Create Connect-RPC service path and handler
+	path, connectHandler := feedv1connect.NewFeedServiceHandler(feedHandler, interceptors)
+	internalPath, internalConnectHandler := feedv1connect.NewInternalFeedServiceHandler(internalFeedHandler, interceptors)
+
+	// Create HTTP mux
+	mux := http.NewServeMux()
+	mux.Handle(path, connectHandler)
+	mux.Handle(internalPath, internalConnectHandler)
+
+	// Health check endpoint
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	})
+
+	// Ready check endpoint
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
+		// Check database
+		if err := db.Ping(); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("Database not ready"))
+			return
+		}
+		// Check Redis
+		if err := redisClient.Ping(context.Background()).Err(); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("Redis not ready"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Ready"))
+	})
+
+	// Create server
+	addr := fmt.Sprintf("%s:%d", cfg.Service.Host, cfg.Service.Port)
+	server := &http.Server{
+		Addr:         addr,
+		Handler:      h2c.NewHandler(mux, &http2.Server{}),
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  120 * time.Second,
+	}
+
+	// Start server in goroutine
+	go func() {
+		log.Printf("Server listening on %s", addr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Server failed: %v", err)
+		}
+	}()
+
+	// Wait for interrupt signal
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	log.Println("Shutting down service...")
+
+	// Stop consumers first to prevent new data from arriving
+	eventsConsumer.Stop()
+	log.Println("Consumers stopped")
+
+	// Graceful shutdown with timeout
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		log.Printf("Server forced to shutdown: %v", err)
+	}
+
+	log.Println("Server stopped")
+}
+
+func connectDB(cfg config.DatabaseConfig) (*sqlx.DB, error) {
+	db, err := sqlx.Connect("postgres", cfg.DSN())
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to database: %w", err)
+	}
+
+	db.SetMaxOpenConns(cfg.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.MaxIdleConns)
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+
+	// Verify connection
+	if err := db.Ping(); err != nil {
+		return nil, fmt.Errorf("failed to ping database: %w", err)
+	}
+
+	return db, nil
+}
+
+func connectRedis(cfg config.RedisConfig) *redis.Client {
+	if cfg.Mode == "sentinel" {
+		failoverOpts := &redis.FailoverOptions{
+			MasterName:    cfg.MasterName,
+			SentinelAddrs: cfg.SentinelAddrs,
+			Password:      cfg.Password,
+			DB:            cfg.DB,
+			PoolSize:      cfg.PoolSize,
+			MinIdleConns:  cfg.MinIdleConns,
+		}
+		if cfg.SentinelPassword != "" {
+			failoverOpts.SentinelPassword = cfg.SentinelPassword
+		}
+		return redis.NewFailoverClient(failoverOpts)
+	}
+
+	return redis.NewClient(&redis.Options{
+		Addr:         cfg.GetAddr(),
+		Password:     cfg.Password,
+		DB:           cfg.DB,
+		PoolSize:     cfg.PoolSize,
+		MinIdleConns: cfg.MinIdleConns,
+	})
+}

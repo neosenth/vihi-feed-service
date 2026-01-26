@@ -1,0 +1,275 @@
+package models
+
+import (
+	"database/sql"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// UserLocation represents user's current/last known location
+type UserLocation struct {
+	UserID        uuid.UUID      `db:"user_id"`
+	Latitude      float64        `db:"latitude"`
+	Longitude     float64        `db:"longitude"`
+	City          sql.NullString `db:"city"`
+	Country       sql.NullString `db:"country"`
+	CountryCode   sql.NullString `db:"country_code"`
+	PlaceName     sql.NullString `db:"place_name"`
+	AccuracyMeter sql.NullInt32  `db:"accuracy_meters"`
+	UpdatedAt     time.Time      `db:"updated_at"`
+	CreatedAt     time.Time      `db:"created_at"`
+}
+
+// Location represents a geo location
+type Location struct {
+	Latitude    float64
+	Longitude   float64
+	City        string
+	Country     string
+	CountryCode string
+	PlaceName   string
+}
+
+// UserFeed represents a pre-computed feed entry
+type UserFeed struct {
+	ID         uuid.UUID       `db:"id"`
+	UserID     uuid.UUID       `db:"user_id"`
+	FeedType   string          `db:"feed_type"`
+	VideoID    uuid.UUID       `db:"video_id"`
+	Score      float64         `db:"score"`
+	Position   int             `db:"position"`
+	ReasonType sql.NullString  `db:"reason_type"`
+	ReasonData json.RawMessage `db:"reason_data"`
+	CreatedAt  time.Time       `db:"created_at"`
+	ExpiresAt  sql.NullTime    `db:"expires_at"`
+}
+
+// SeenVideo tracks videos user has already seen
+type SeenVideo struct {
+	UserID          uuid.UUID `db:"user_id"`
+	VideoID         uuid.UUID `db:"video_id"`
+	WatchTimeMs     int       `db:"watch_time_ms"`
+	WatchPercentage float64   `db:"watch_percentage"`
+	SeenAt          time.Time `db:"seen_at"`
+}
+
+// HiddenContent represents content user doesn't want to see
+type HiddenContent struct {
+	ID          uuid.UUID      `db:"id"`
+	UserID      uuid.UUID      `db:"user_id"`
+	ContentType string         `db:"content_type"`
+	ContentID   string         `db:"content_id"`
+	Reason      sql.NullString `db:"reason"`
+	HiddenAt    time.Time      `db:"hidden_at"`
+}
+
+// UserPreference represents user's explicit content preference
+type UserPreference struct {
+	UserID          uuid.UUID `db:"user_id"`
+	Category        string    `db:"category"`
+	PreferenceLevel int       `db:"preference_level"`
+	UpdatedAt       time.Time `db:"updated_at"`
+}
+
+// TrendingVideo represents a cached trending video
+type TrendingVideo struct {
+	ID                 uuid.UUID       `db:"id"`
+	VideoID            uuid.UUID       `db:"video_id"`
+	Period             string          `db:"period"`
+	Region             sql.NullString  `db:"region"`
+	Score              float64         `db:"score"`
+	Rank               int             `db:"rank"`
+	ViewVelocity       sql.NullFloat64 `db:"view_velocity"`
+	EngagementVelocity sql.NullFloat64 `db:"engagement_velocity"`
+	CalculatedAt       time.Time       `db:"calculated_at"`
+}
+
+// VideoScore represents aggregated engagement metrics for a video
+type VideoScore struct {
+	VideoID            uuid.UUID       `db:"video_id"`
+	ViewCount          int64           `db:"view_count"`
+	LikeCount          int64           `db:"like_count"`
+	CommentCount       int64           `db:"comment_count"`
+	ShareCount         int64           `db:"share_count"`
+	BookmarkCount      int64           `db:"bookmark_count"`
+	EngagementRate     float64         `db:"engagement_rate"`
+	CompletionRate     float64         `db:"completion_rate"`
+	AvgWatchPercentage float64         `db:"avg_watch_percentage"`
+	SkipRate           float64         `db:"skip_rate"`
+	HourlyViews        float64         `db:"hourly_views"`
+	HourlyEngagements  float64         `db:"hourly_engagements"`
+	QualityScore       float64         `db:"quality_score"`
+	Latitude           sql.NullFloat64 `db:"latitude"`
+	Longitude          sql.NullFloat64 `db:"longitude"`
+	Embedding          []float32       `db:"embedding"`
+	CreatorID          uuid.UUID       `db:"creator_id"`
+	CreatedAt          time.Time       `db:"created_at"`
+	UpdatedAt          time.Time       `db:"updated_at"`
+}
+
+// UserEngagementProfile represents aggregated user preferences
+type UserEngagementProfile struct {
+	UserID                  uuid.UUID       `db:"user_id"`
+	CategoryAffinities      json.RawMessage `db:"category_affinities"`
+	HashtagAffinities       json.RawMessage `db:"hashtag_affinities"`
+	SoundAffinities         json.RawMessage `db:"sound_affinities"`
+	CreatorAffinities       json.RawMessage `db:"creator_affinities"`
+	AvgWatchTimeSeconds     float64         `db:"avg_watch_time_seconds"`
+	AvgSessionLengthMinutes float64         `db:"avg_session_length_minutes"`
+	AvgVideosPerSession     float64         `db:"avg_videos_per_session"`
+	LikeRate                float64         `db:"like_rate"`
+	CommentRate             float64         `db:"comment_rate"`
+	ShareRate               float64         `db:"share_rate"`
+	TotalWatchTimeMs        int64           `db:"total_watch_time_ms"`
+	TotalVideosWatched      int64           `db:"total_videos_watched"`
+	TotalLikes              int64           `db:"total_likes"`
+	TotalComments           int64           `db:"total_comments"`
+	TotalShares             int64           `db:"total_shares"`
+	LastActiveAt            sql.NullTime    `db:"last_active_at"`
+	CreatedAt               time.Time       `db:"created_at"`
+	UpdatedAt               time.Time       `db:"updated_at"`
+}
+
+// FeedImpression tracks what was shown to users
+type FeedImpression struct {
+	ID          uuid.UUID       `db:"id"`
+	UserID      uuid.UUID       `db:"user_id"`
+	VideoID     uuid.UUID       `db:"video_id"`
+	FeedType    string          `db:"feed_type"`
+	Position    int             `db:"position"`
+	ReasonType  sql.NullString  `db:"reason_type"`
+	Score       sql.NullFloat64 `db:"score"`
+	WasViewed   sql.NullBool    `db:"was_viewed"`
+	WatchTimeMs sql.NullInt32   `db:"watch_time_ms"`
+	WasLiked    sql.NullBool    `db:"was_liked"`
+	WasShared   sql.NullBool    `db:"was_shared"`
+	SessionID   sql.NullString  `db:"session_id"`
+	ShownAt     time.Time       `db:"shown_at"`
+}
+
+// FeedVideo represents a video in the feed with all display data
+type FeedVideo struct {
+	VideoID            uuid.UUID
+	CreatorID          uuid.UUID
+	Creator            *CreatorSummary
+	Description        string
+	ThumbnailURL       string
+	VideoURL           string
+	DurationMs         int32
+	Location           *Location
+	DistanceKm         float64
+	ViewCount          int64
+	LikeCount          int64
+	CommentCount       int64
+	ShareCount         int64
+	BookmarkCount      int64
+	IsLiked            bool
+	IsBookmarked       bool
+	IsFollowingCreator bool
+	Hashtags           []string
+	Sound              *SoundInfo
+	CreatedAt          time.Time
+	PublishedAt        time.Time
+	FeedReason         *FeedReason
+}
+
+// CreatorSummary represents compact creator info
+type CreatorSummary struct {
+	ID          uuid.UUID
+	Username    string
+	DisplayName string
+	AvatarURL   string
+	IsVerified  bool
+}
+
+// SoundInfo represents sound/music info
+type SoundInfo struct {
+	ID       uuid.UUID
+	Title    string
+	Artist   string
+	CoverURL string
+	UseCount int64
+}
+
+// FeedReason explains why a video was shown
+type FeedReason struct {
+	Type        string
+	Description string
+	Scores      map[string]float64
+}
+
+// FeedType constants
+const (
+	FeedTypeFYP       = "fyp"
+	FeedTypeFollowing = "following"
+	FeedTypeNearby    = "nearby"
+	FeedTypeTrending  = "trending"
+	FeedTypeCategory  = "category"
+	FeedTypeHashtag   = "hashtag"
+	FeedTypeSound     = "sound"
+)
+
+// TrendingPeriod constants
+const (
+	TrendingPeriodHourly  = "hourly"
+	TrendingPeriodDaily   = "daily"
+	TrendingPeriodWeekly  = "weekly"
+	TrendingPeriodMonthly = "monthly"
+)
+
+// ContentType constants
+const (
+	ContentTypeVideo    = "video"
+	ContentTypeCreator  = "creator"
+	ContentTypeHashtag  = "hashtag"
+	ContentTypeSound    = "sound"
+	ContentTypeCategory = "category"
+)
+
+// PreferenceLevel constants
+const (
+	PreferenceLevelLoved    = 1
+	PreferenceLevelLiked    = 2
+	PreferenceLevelNeutral  = 3
+	PreferenceLevelDisliked = 4
+	PreferenceLevelHidden   = 5
+)
+
+// FeedReasonType constants
+const (
+	FeedReasonFollowing      = "following"
+	FeedReasonNearby         = "nearby"
+	FeedReasonTrending       = "trending"
+	FeedReasonSimilarContent = "similar_content"
+	FeedReasonSimilarUsers   = "similar_users"
+	FeedReasonHashtag        = "hashtag"
+	FeedReasonSound          = "sound"
+	FeedReasonCreator        = "creator"
+	FeedReasonNewCreator     = "new_creator"
+	FeedReasonRelevant       = "relevant"
+)
+
+// CloudEventEnvelope represents the CloudEvents v1.0 structure
+type CloudEventEnvelope struct {
+	SpecVersion string          `json:"specversion"`
+	Type        string          `json:"type"`
+	Source      string          `json:"source"`
+	ID          string          `json:"id"`
+	Time        time.Time       `json:"time"`
+	Data        json.RawMessage `json:"data"`
+}
+
+// Event types consumed by feed-service
+const (
+	EventTypeLikeCreated    = "video.like.created"
+	EventTypeLikeDeleted    = "video.like.deleted"
+	EventTypeCommentCreated = "video.comment.created"
+	EventTypeCommentUpdated = "video.comment.updated"
+	EventTypeCommentDeleted = "video.comment.deleted"
+	EventTypeShareCreated   = "video.share.created"
+	EventTypeViewStarted    = "video.view.started"
+	EventTypeViewCompleted  = "video.view.completed"
+	EventTypeVideoCreated   = "video.upload.completed"
+)

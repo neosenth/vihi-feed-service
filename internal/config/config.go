@@ -1,0 +1,255 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds all service configuration
+type Config struct {
+	Service  ServiceConfig
+	Database DatabaseConfig
+	Redis    RedisConfig
+	Kafka    KafkaConfig
+	FeedML   FeedMLConfig
+	Feed     FeedSettings
+}
+
+// ServiceConfig holds server settings
+type ServiceConfig struct {
+	Name              string
+	Host              string
+	Port              int
+	Environment       string
+	LogLevel          string
+	ServiceName       string          // Name of this service (alias for Name)
+	InternalEndpoints map[string]bool // Service-to-service only RPCs
+}
+
+// DatabaseConfig holds PostgreSQL settings
+type DatabaseConfig struct {
+	Host            string
+	Port            int
+	User            string
+	Password        string
+	Database        string
+	SSLMode         string
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+}
+
+// RedisConfig holds Redis settings
+type RedisConfig struct {
+	Mode             string
+	Addr             string // host:port for standalone
+	MasterName       string
+	SentinelAddrs    []string
+	Password         string
+	SentinelPassword string
+	DB               int
+	PoolSize         int
+	MinIdleConns     int
+}
+
+// KafkaConfig holds Kafka settings
+type KafkaConfig struct {
+	Brokers       []string
+	ConsumerGroup string
+	TopicEvents   string
+}
+
+// FeedMLConfig holds ML service connection settings
+type FeedMLConfig struct {
+	Host    string
+	Port    int
+	Timeout time.Duration
+	Enabled bool
+}
+
+// FeedSettings holds feed generation settings
+type FeedSettings struct {
+	// Feed sizes
+	FYPSize       int
+	FollowingSize int
+	NearbySize    int
+	TrendingSize  int
+
+	// Cache TTLs
+	FYPCacheTTL       time.Duration
+	FollowingCacheTTL time.Duration
+	NearbyCacheTTL    time.Duration
+	TrendingCacheTTL  time.Duration
+
+	// Nearby defaults
+	DefaultNearbyRadiusKm float64
+	MaxNearbyRadiusKm     float64
+
+	// Seen videos retention
+	SeenVideosRetentionDays int
+
+	// Scoring weights
+	LocationWeight   float64
+	EngagementWeight float64
+	RecencyWeight    float64
+	AffinityWeight   float64
+}
+
+// Load loads configuration from environment variables
+func Load() (*Config, error) {
+	cfg := &Config{
+		Service: ServiceConfig{
+			Name:              getEnvOrDefault("SERVICE_NAME", "vihi-feed-service"),
+			Host:              getEnvOrDefault("SERVICE_HOST", "0.0.0.0"),
+			Port:              getEnvAsIntOrDefault("SERVICE_PORT", 8080),
+			Environment:       getEnvOrDefault("ENVIRONMENT", "development"),
+			LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
+			ServiceName:       getEnvOrDefault("SERVICE_NAME", "feed-service"),
+			InternalEndpoints: make(map[string]bool),
+		},
+		Database: DatabaseConfig{
+			Host:            getEnvOrDefault("DB_HOST", "localhost"),
+			Port:            getEnvAsIntOrDefault("DB_PORT", 5432),
+			User:            getEnvOrDefault("DB_USER", "vihi"),
+			Password:        getEnvOrDefault("DB_PASSWORD", "vihi"),
+			Database:        getEnvOrDefault("DB_NAME", "vihi_feed"),
+			SSLMode:         getEnvOrDefault("DB_SSLMODE", "disable"),
+			MaxOpenConns:    getEnvAsIntOrDefault("DB_MAX_OPEN_CONNS", 25),
+			MaxIdleConns:    getEnvAsIntOrDefault("DB_MAX_IDLE_CONNS", 5),
+			ConnMaxLifetime: getEnvAsDurationOrDefault("DB_CONN_MAX_LIFETIME", 5*time.Minute),
+		},
+		Redis: RedisConfig{
+			Mode:             getEnvOrDefault("REDIS_MODE", "standalone"),
+			Addr:             getEnvOrDefault("REDIS_ADDR", "localhost:6379"),
+			SentinelAddrs:    getEnvSlice("REDIS_SENTINEL_ADDRS", []string{}),
+			MasterName:       getEnvOrDefault("REDIS_MASTER_NAME", "mymaster"),
+			Password:         getEnvOrDefault("REDIS_PASSWORD", ""),
+			SentinelPassword: getEnvOrDefault("REDIS_SENTINEL_PASSWORD", ""),
+			DB:               getEnvAsIntOrDefault("REDIS_DB", 0),
+			PoolSize:         getEnvAsIntOrDefault("REDIS_POOL_SIZE", 10),
+			MinIdleConns:     getEnvAsIntOrDefault("REDIS_MIN_IDLE_CONNS", 2),
+		},
+		Kafka: KafkaConfig{
+			Brokers:       strings.Split(getEnvOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),
+			ConsumerGroup: getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service"),
+			TopicEvents:   getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
+		},
+		FeedML: FeedMLConfig{
+			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),
+			Port:    getEnvAsIntOrDefault("FEED_ML_PORT", 50051),
+			Timeout: getEnvAsDurationOrDefault("FEED_ML_TIMEOUT", 5*time.Second),
+			Enabled: getEnvAsBoolOrDefault("FEED_ML_ENABLED", false),
+		},
+		Feed: FeedSettings{
+			FYPSize:       getEnvAsIntOrDefault("FEED_FYP_SIZE", 50),
+			FollowingSize: getEnvAsIntOrDefault("FEED_FOLLOWING_SIZE", 50),
+			NearbySize:    getEnvAsIntOrDefault("FEED_NEARBY_SIZE", 50),
+			TrendingSize:  getEnvAsIntOrDefault("FEED_TRENDING_SIZE", 100),
+
+			FYPCacheTTL:       getEnvAsDurationOrDefault("FEED_FYP_CACHE_TTL", 2*time.Minute),
+			FollowingCacheTTL: getEnvAsDurationOrDefault("FEED_FOLLOWING_CACHE_TTL", 5*time.Minute),
+			NearbyCacheTTL:    getEnvAsDurationOrDefault("FEED_NEARBY_CACHE_TTL", 10*time.Minute),
+			TrendingCacheTTL:  getEnvAsDurationOrDefault("FEED_TRENDING_CACHE_TTL", 15*time.Minute),
+
+			DefaultNearbyRadiusKm: getEnvAsFloatOrDefault("FEED_DEFAULT_NEARBY_RADIUS_KM", 50.0),
+			MaxNearbyRadiusKm:     getEnvAsFloatOrDefault("FEED_MAX_NEARBY_RADIUS_KM", 500.0),
+
+			SeenVideosRetentionDays: getEnvAsIntOrDefault("FEED_SEEN_RETENTION_DAYS", 30),
+
+			LocationWeight:   getEnvAsFloatOrDefault("FEED_LOCATION_WEIGHT", 0.25),
+			EngagementWeight: getEnvAsFloatOrDefault("FEED_ENGAGEMENT_WEIGHT", 0.25),
+			RecencyWeight:    getEnvAsFloatOrDefault("FEED_RECENCY_WEIGHT", 0.25),
+			AffinityWeight:   getEnvAsFloatOrDefault("FEED_AFFINITY_WEIGHT", 0.25),
+		},
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+// Validate validates the configuration
+func (c *Config) Validate() error {
+	if c.Database.Host == "" {
+		return fmt.Errorf("database host is required")
+	}
+	if c.Database.Database == "" {
+		return fmt.Errorf("database name is required")
+	}
+	return nil
+}
+
+// DatabaseDSN returns the PostgreSQL connection string
+func (c *DatabaseConfig) DSN() string {
+	return fmt.Sprintf(
+		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+		c.Host, c.Port, c.User, c.Password, c.Database, c.SSLMode,
+	)
+}
+
+// RedisAddr returns the Redis address
+func (c *RedisConfig) GetAddr() string {
+	return c.Addr
+}
+
+// FeedMLAddr returns the Feed ML service address
+func (c *FeedMLConfig) Addr() string {
+	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+}
+
+// Helper functions
+
+func getEnvOrDefault(key, defaultValue string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
+func getEnvAsIntOrDefault(key string, defaultValue int) int {
+	if value := os.Getenv(key); value != "" {
+		if intValue, err := strconv.Atoi(value); err == nil {
+			return intValue
+		}
+	}
+	return defaultValue
+}
+
+func getEnvAsFloatOrDefault(key string, defaultValue float64) float64 {
+	if value := os.Getenv(key); value != "" {
+		if floatValue, err := strconv.ParseFloat(value, 64); err == nil {
+			return floatValue
+		}
+	}
+	return defaultValue
+}
+
+func getEnvAsBoolOrDefault(key string, defaultValue bool) bool {
+	if value := os.Getenv(key); value != "" {
+		if boolValue, err := strconv.ParseBool(value); err == nil {
+			return boolValue
+		}
+	}
+	return defaultValue
+}
+
+func getEnvAsDurationOrDefault(key string, defaultValue time.Duration) time.Duration {
+	if value := os.Getenv(key); value != "" {
+		if duration, err := time.ParseDuration(value); err == nil {
+			return duration
+		}
+	}
+	return defaultValue
+}
+
+func getEnvSlice(key string, defaultValue []string) []string {
+	if value := os.Getenv(key); value != "" {
+		return strings.Split(value, ",")
+	}
+	return defaultValue
+}
