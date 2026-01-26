@@ -194,6 +194,16 @@ func (r *FeedRepository) GetRecentSeenVideoIDs(ctx context.Context, userID uuid.
 	return videoIDs, err
 }
 
+// CleanupSeenVideos deletes seen videos older than the specified retention period
+func (r *FeedRepository) CleanupSeenVideos(ctx context.Context, retentionDays int) error {
+	query := `
+		DELETE FROM seen_videos
+		WHERE seen_at < NOW() - make_interval(days => $1)
+	`
+	_, err := r.db.ExecContext(ctx, query, retentionDays)
+	return err
+}
+
 // HideContent hides content from user's feed
 func (r *FeedRepository) HideContent(ctx context.Context, hidden *models.HiddenContent) error {
 	query := `

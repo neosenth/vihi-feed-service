@@ -13,12 +13,16 @@ import (
 
 // FeedCache handles Redis caching for feeds
 type FeedCache struct {
-	client *redis.Client
+	client    *redis.Client
+	keyPrefix string
 }
 
 // NewFeedCache creates a new feed cache
-func NewFeedCache(client *redis.Client) *FeedCache {
-	return &FeedCache{client: client}
+func NewFeedCache(client *redis.Client, keyPrefix string) *FeedCache {
+	return &FeedCache{
+		client:    client,
+		keyPrefix: keyPrefix,
+	}
 }
 
 // Key prefixes
@@ -29,11 +33,23 @@ const (
 	keyPrefixVideoScore = "video_score:"
 )
 
+// formatKey formats the key with the configured prefix
+func (c *FeedCache) formatKey(key string) string {
+	if c.keyPrefix == "" {
+		return key
+	}
+	// Ensure there's a separator if the prefix doesn't end with one and key doesn't start with one
+	// But simple concatenation is often preferred if conventions are strict.
+	// Given typical redis patterns "prefix:key", and the existing constants have colons "feed:",
+	// we want "app_prefix:feed:userID".
+	return fmt.Sprintf("%s:%s", c.keyPrefix, key)
+}
+
 // Feed cache methods
 
 // GetFeed retrieves cached feed
 func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType string) ([]models.FeedVideo, error) {
-	key := fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String())
+	key := c.formatKey(fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String()))
 
 	data, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {
@@ -52,7 +68,7 @@ func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType stri
 
 // SetFeed caches a feed
 func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType string, videos []models.FeedVideo, ttl time.Duration) error {
-	key := fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String())
+	key := c.formatKey(fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String()))
 
 	data, err := json.Marshal(videos)
 	if err != nil {
@@ -64,13 +80,15 @@ func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType stri
 
 // InvalidateFeed removes cached feed
 func (c *FeedCache) InvalidateFeed(ctx context.Context, userID uuid.UUID, feedType string) error {
-	key := fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String())
+	key := c.formatKey(fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String()))
 	return c.client.Del(ctx, key).Err()
 }
 
 // InvalidateAllFeeds removes all cached feeds for a user
 func (c *FeedCache) InvalidateAllFeeds(ctx context.Context, userID uuid.UUID) error {
-	pattern := fmt.Sprintf("%s*:%s", keyPrefixFeed, userID.String())
+	// Note: Keys(pattern) scanning with prefix requires careful pattern construction
+	// pattern should be prefix + existing_pattern
+	pattern := c.formatKey(fmt.Sprintf("%s*:%s", keyPrefixFeed, userID.String()))
 	keys, err := c.client.Keys(ctx, pattern).Result()
 	if err != nil {
 		return err
@@ -85,10 +103,11 @@ func (c *FeedCache) InvalidateAllFeeds(ctx context.Context, userID uuid.UUID) er
 
 // GetTrending retrieves cached trending videos
 func (c *FeedCache) GetTrending(ctx context.Context, period, region string) ([]models.FeedVideo, error) {
-	key := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
+	suffix := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
 	if region == "" {
-		key = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
+		suffix = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
 	}
+	key := c.formatKey(suffix)
 
 	data, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {
@@ -107,10 +126,11 @@ func (c *FeedCache) GetTrending(ctx context.Context, period, region string) ([]m
 
 // SetTrending caches trending videos
 func (c *FeedCache) SetTrending(ctx context.Context, period, region string, videos []models.FeedVideo, ttl time.Duration) error {
-	key := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
+	suffix := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
 	if region == "" {
-		key = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
+		suffix = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
 	}
+	key := c.formatKey(suffix)
 
 	data, err := json.Marshal(videos)
 	if err != nil {
@@ -124,7 +144,7 @@ func (c *FeedCache) SetTrending(ctx context.Context, period, region string, vide
 
 // GetUserLocation retrieves cached user location
 func (c *FeedCache) GetUserLocation(ctx context.Context, userID uuid.UUID) (*models.Location, error) {
-	key := fmt.Sprintf("%s%s", keyPrefixUserLoc, userID.String())
+	key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixUserLoc, userID.String()))
 
 	data, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {
@@ -143,7 +163,7 @@ func (c *FeedCache) GetUserLocation(ctx context.Context, userID uuid.UUID) (*mod
 
 // SetUserLocation caches user location
 func (c *FeedCache) SetUserLocation(ctx context.Context, userID uuid.UUID, loc *models.Location, ttl time.Duration) error {
-	key := fmt.Sprintf("%s%s", keyPrefixUserLoc, userID.String())
+	key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixUserLoc, userID.String()))
 
 	data, err := json.Marshal(loc)
 	if err != nil {
@@ -165,7 +185,7 @@ func (c *FeedCache) GetVideoScores(ctx context.Context, videoIDs []uuid.UUID) (m
 	cmds := make([]*redis.StringCmd, len(videoIDs))
 
 	for i, id := range videoIDs {
-		key := fmt.Sprintf("%s%s", keyPrefixVideoScore, id.String())
+		key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixVideoScore, id.String()))
 		cmds[i] = pipe.Get(ctx, key)
 	}
 
@@ -207,7 +227,7 @@ func (c *FeedCache) SetVideoScores(ctx context.Context, scores map[uuid.UUID]*mo
 	pipe := c.client.Pipeline()
 
 	for id, score := range scores {
-		key := fmt.Sprintf("%s%s", keyPrefixVideoScore, id.String())
+		key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixVideoScore, id.String()))
 		data, err := json.Marshal(score)
 		if err != nil {
 			continue
@@ -223,13 +243,13 @@ func (c *FeedCache) SetVideoScores(ctx context.Context, scores map[uuid.UUID]*mo
 
 // AddSeenVideo adds a video to user's seen set
 func (c *FeedCache) AddSeenVideo(ctx context.Context, userID, videoID uuid.UUID) error {
-	key := fmt.Sprintf("seen:%s", userID.String())
+	key := c.formatKey(fmt.Sprintf("seen:%s", userID.String()))
 	return c.client.PFAdd(ctx, key, videoID.String()).Err()
 }
 
 // GetSeenCount returns approximate count of seen videos
 func (c *FeedCache) GetSeenCount(ctx context.Context, userID uuid.UUID) (int64, error) {
-	key := fmt.Sprintf("seen:%s", userID.String())
+	key := c.formatKey(fmt.Sprintf("seen:%s", userID.String()))
 	return c.client.PFCount(ctx, key).Result()
 }
 
@@ -237,7 +257,7 @@ func (c *FeedCache) GetSeenCount(ctx context.Context, userID uuid.UUID) (int64, 
 
 // SetFeedSession stores session data
 func (c *FeedCache) SetFeedSession(ctx context.Context, sessionID string, data map[string]interface{}, ttl time.Duration) error {
-	key := fmt.Sprintf("session:%s", sessionID)
+	key := c.formatKey(fmt.Sprintf("session:%s", sessionID))
 	jsonData, err := json.Marshal(data)
 	if err != nil {
 		return err
@@ -247,7 +267,7 @@ func (c *FeedCache) SetFeedSession(ctx context.Context, sessionID string, data m
 
 // GetFeedSession retrieves session data
 func (c *FeedCache) GetFeedSession(ctx context.Context, sessionID string) (map[string]interface{}, error) {
-	key := fmt.Sprintf("session:%s", sessionID)
+	key := c.formatKey(fmt.Sprintf("session:%s", sessionID))
 	data, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {
 		if err == redis.Nil {

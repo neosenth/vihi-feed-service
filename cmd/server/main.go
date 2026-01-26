@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"connectrpc.com/grpcreflect"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
@@ -71,7 +72,7 @@ func main() {
 	defer eventsConsumer.Stop()
 
 	// Initialize cache
-	feedCache := cache.NewFeedCache(redisClient)
+	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
 
 	// Initialize ML client
 	mlClient := mlclient.NewClient(&cfg.FeedML)
@@ -96,13 +97,27 @@ func main() {
 	)
 
 	// Create Connect-RPC service path and handler
+	// Create Connect-RPC service path and handler
 	path, connectHandler := feedv1connect.NewFeedServiceHandler(feedHandler, interceptors)
 	internalPath, internalConnectHandler := feedv1connect.NewInternalFeedServiceHandler(internalFeedHandler, interceptors)
+
+	// Register reflection service on gRPC
+	reflector := grpcreflect.NewStaticReflector(
+		feedv1connect.FeedServiceName,
+		feedv1connect.InternalFeedServiceName,
+	)
 
 	// Create HTTP mux
 	mux := http.NewServeMux()
 	mux.Handle(path, connectHandler)
 	mux.Handle(internalPath, internalConnectHandler)
+
+	// Enable reflection if configured
+	if cfg.Service.EnableReflection {
+		mux.Handle(grpcreflect.NewHandlerV1(reflector))
+		mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
+		log.Println("gRPC reflection enabled")
+	}
 
 	// Health check endpoint
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +179,17 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
 	}
+
+	// Start background cleanup
+	go func() {
+		// Initial cleanup delay
+		time.Sleep(1 * time.Minute)
+		ctx := context.Background()
+		if err := feedRepo.CleanupSeenVideos(ctx, cfg.Feed.SeenVideosRetentionDays); err != nil {
+			log.Printf("Error cleaning up seen videos: %v", err)
+		}
+		// In a real app we might run this periodically with a ticker
+	}()
 
 	log.Println("Server stopped")
 }

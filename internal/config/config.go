@@ -27,6 +27,7 @@ type ServiceConfig struct {
 	LogLevel          string
 	ServiceName       string          // Name of this service (alias for Name)
 	InternalEndpoints map[string]bool // Service-to-service only RPCs
+	EnableReflection  bool
 }
 
 // DatabaseConfig holds PostgreSQL settings
@@ -53,6 +54,7 @@ type RedisConfig struct {
 	DB               int
 	PoolSize         int
 	MinIdleConns     int
+	KeyPrefix        string
 }
 
 // KafkaConfig holds Kafka settings
@@ -110,6 +112,7 @@ func Load() (*Config, error) {
 			LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
 			ServiceName:       getEnvOrDefault("SERVICE_NAME", "feed-service"),
 			InternalEndpoints: make(map[string]bool),
+			EnableReflection:  getEnvAsBoolOrDefault("ENABLE_REFLECTION", false),
 		},
 		Database: DatabaseConfig{
 			Host:            getEnvOrDefault("DB_HOST", "localhost"),
@@ -132,6 +135,7 @@ func Load() (*Config, error) {
 			DB:               getEnvAsIntOrDefault("REDIS_DB", 0),
 			PoolSize:         getEnvAsIntOrDefault("REDIS_POOL_SIZE", 10),
 			MinIdleConns:     getEnvAsIntOrDefault("REDIS_MIN_IDLE_CONNS", 2),
+			KeyPrefix:        getEnvOrDefault("REDIS_KEY_PREFIX", ""),
 		},
 		Kafka: KafkaConfig{
 			Brokers:             strings.Split(getEnvOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),

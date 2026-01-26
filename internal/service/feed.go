@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"math"
 	"time"
@@ -269,6 +270,19 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 		radiusKm = s.config.MaxNearbyRadiusKm
 	}
 
+	// Try cache first
+	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeNearby); err == nil && cached != nil {
+		start := (page - 1) * pageSize
+		end := start + pageSize
+		if start >= len(cached) {
+			return nil, int64(len(cached)), nil
+		}
+		if end > len(cached) {
+			end = len(cached)
+		}
+		return cached[start:end], int64(len(cached)), nil
+	}
+
 	// Get nearby videos
 	scores, err := s.videoScoreRepo.GetNearbyVideos(ctx, loc.Latitude, loc.Longitude, radiusKm, s.config.NearbySize*2)
 	if err != nil {
@@ -296,6 +310,11 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 	// Limit
 	if len(candidates) > s.config.NearbySize {
 		candidates = candidates[:s.config.NearbySize]
+	}
+
+	// Cache
+	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeNearby, candidates, s.config.NearbyCacheTTL); err != nil {
+		log.Printf("Failed to cache nearby feed: %v", err)
 	}
 
 	// Paginate
@@ -569,6 +588,24 @@ func (s *FeedService) rankVideos(ctx context.Context, videos []models.FeedVideo,
 		age := time.Since(videos[i].CreatedAt).Hours()
 		recencyScore := 1.0 / (1.0 + age/24.0) // Decay over days
 		score += recencyScore * s.config.RecencyWeight * 100
+
+		// Affinity score
+		if profile != nil && len(videos[i].Hashtags) > 0 {
+			var hashtagAffinities map[string]float64
+			if err := json.Unmarshal(profile.HashtagAffinities, &hashtagAffinities); err == nil {
+				affinitySum := 0.0
+				for _, tag := range videos[i].Hashtags {
+					if weight, ok := hashtagAffinities[tag]; ok {
+						affinitySum += weight
+					}
+				}
+				// Normalize affinity score based on number of matched tags (simplified)
+				if len(videos[i].Hashtags) > 0 {
+					affinityScore := math.Min(affinitySum, 1.0) // Cap at 1.0
+					score += affinityScore * s.config.AffinityWeight * 100
+				}
+			}
+		}
 
 		if videos[i].FeedReason != nil {
 			videos[i].FeedReason.Scores["total"] = score
