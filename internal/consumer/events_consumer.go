@@ -14,30 +14,32 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// EventsConsumer consumes standardized CloudEvents from Kafka.
-// Uses two single-topic readers (same as media-service) to avoid kafka-go GroupTopics join-group EOF issues.
+// EventsConsumer consumes standardized CloudEvents from Kafka using a single reader
+// and GroupTopics for both events and video-lifecycle (kafka-go v0.4.50).
 type EventsConsumer struct {
-	readerEvents   *kafka.Reader
-	readerVideo    *kafka.Reader
+	reader         *kafka.Reader
 	videoScoreRepo *repository.VideoScoreRepository
 	feedRepo       *repository.FeedRepository
 	cfg            *config.KafkaConfig
 	stopChan       chan struct{}
 }
 
-// newReader creates a reader for one topic with the exact same config as media-service (Topic + GroupID, no GroupTopics).
-func newReader(brokers []string, groupID, topic, clientIDSuffix string) *kafka.Reader {
+// NewEventsConsumer creates a new events consumer with one reader for both topics (GroupTopics).
+func NewEventsConsumer(
+	cfg *config.KafkaConfig,
+	videoScoreRepo *repository.VideoScoreRepository,
+	feedRepo *repository.FeedRepository,
+) *EventsConsumer {
 	dialer := &kafka.Dialer{
-		ClientID:  "vihi-feed-service-" + clientIDSuffix,
+		ClientID:  "vihi-feed-service-consumer",
 		Timeout:   30 * time.Second,
 		KeepAlive: 10 * time.Second,
 		DualStack: true,
 	}
-	return kafka.NewReader(kafka.ReaderConfig{
-		Brokers:          brokers,
-		GroupID:          groupID,
-		Topic:            topic,
-		StartOffset:      kafka.LastOffset,
+	reader := kafka.NewReader(kafka.ReaderConfig{
+		Brokers:          cfg.Brokers,
+		GroupID:          cfg.ConsumerGroup,
+		GroupTopics:      []string{cfg.TopicEvents, cfg.TopicVideoLifecycle},
 		Dialer:           dialer,
 		MaxWait:          500 * time.Millisecond,
 		ReadBatchTimeout: 10 * time.Second,
@@ -50,18 +52,8 @@ func newReader(brokers []string, groupID, topic, clientIDSuffix string) *kafka.R
 		Logger:           nil,
 		ErrorLogger:      log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
 	})
-}
-
-// NewEventsConsumer creates a new events consumer with one reader per topic (media-service pattern).
-func NewEventsConsumer(
-	cfg *config.KafkaConfig,
-	videoScoreRepo *repository.VideoScoreRepository,
-	feedRepo *repository.FeedRepository,
-) *EventsConsumer {
-	// One group per topic so each reader is the only member (same as media-service: one topic, one group).
 	return &EventsConsumer{
-		readerEvents:   newReader(cfg.Brokers, cfg.ConsumerGroup+"-events", cfg.TopicEvents, "events"),
-		readerVideo:    newReader(cfg.Brokers, cfg.ConsumerGroup+"-video-lifecycle", cfg.TopicVideoLifecycle, "video-lifecycle"),
+		reader:         reader,
 		videoScoreRepo: videoScoreRepo,
 		feedRepo:       feedRepo,
 		cfg:            cfg,
@@ -69,62 +61,54 @@ func NewEventsConsumer(
 	}
 }
 
-// Start starts consuming messages: one goroutine per topic (same pattern as media-service per reader).
+// Start starts consuming messages: one goroutine, one reader for both topics.
 func (c *EventsConsumer) Start() {
 	log.Printf("Starting unified events consumer for topics: %s, %s", c.cfg.TopicEvents, c.cfg.TopicVideoLifecycle)
-	go c.consumeTopic(c.readerEvents, c.cfg.TopicEvents)
-	go c.consumeTopic(c.readerVideo, c.cfg.TopicVideoLifecycle)
+	go c.consume()
 }
 
-// Stop stops the consumer: close stopChan then both readers (same order as media-service).
+// Stop stops the consumer: close stopChan then the reader.
 func (c *EventsConsumer) Stop() error {
 	close(c.stopChan)
-	var errs []error
-	if err := c.readerEvents.Close(); err != nil {
-		errs = append(errs, fmt.Errorf("close events reader: %w", err))
-	}
-	if err := c.readerVideo.Close(); err != nil {
-		errs = append(errs, fmt.Errorf("close video-lifecycle reader: %w", err))
+	if err := c.reader.Close(); err != nil {
+		return fmt.Errorf("failed to close kafka reader: %w", err)
 	}
 	log.Printf("Stopping events consumer")
-	if len(errs) > 0 {
-		return errs[0]
-	}
 	return nil
 }
 
-// consumeTopic runs the consume loop for one reader (same structure as media-service consume).
-func (c *EventsConsumer) consumeTopic(reader *kafka.Reader, topic string) {
+// consume is the main consumption loop.
+func (c *EventsConsumer) consume() {
 	for {
 		select {
 		case <-c.stopChan:
 			return
 		default:
-			c.readMessage(reader, topic)
+			c.readMessage()
 		}
 	}
 }
 
-// readMessage reads and processes a single message (same approach as media-service: Background timeout, same error handling).
-func (c *EventsConsumer) readMessage(reader *kafka.Reader, topic string) {
+// readMessage reads and processes a single message (Background timeout, same error handling as media-service).
+func (c *EventsConsumer) readMessage() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	msg, err := reader.FetchMessage(ctx)
+	msg, err := c.reader.FetchMessage(ctx)
 	if err != nil {
 		if err != context.DeadlineExceeded && err != context.Canceled {
-			log.Printf("Failed to fetch message from %s (retrying in 1s): %v", topic, err)
+			log.Printf("Failed to fetch message (retrying in 1s): %v", err)
 			time.Sleep(time.Second) // Prevent hot loop on connection errors
 		}
 		return
 	}
 
 	if err := c.handleCloudEvent(ctx, msg); err != nil {
-		log.Printf("Error handling cloud event: %v", err)
+		log.Printf("Error handling cloud event from topic %s: %v", msg.Topic, err)
 		return
 	}
 
-	if err := reader.CommitMessages(ctx, msg); err != nil {
+	if err := c.reader.CommitMessages(ctx, msg); err != nil {
 		log.Printf("Error committing message: %v", err)
 	}
 }
