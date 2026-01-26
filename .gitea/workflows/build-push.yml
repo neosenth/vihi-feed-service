@@ -7,9 +7,9 @@ env:
 
 on:
   push:
-    # branches:
-    #   - main
-    #   - develop
+    branches:
+      - main
+      - develop
     tags:
       - 'v*.*.*'
   workflow_dispatch:
