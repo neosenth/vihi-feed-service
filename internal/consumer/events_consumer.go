@@ -77,7 +77,8 @@ func (c *EventsConsumer) Start(ctx context.Context) {
 		default:
 		}
 
-		fetchCtx, cancelFetch := context.WithTimeout(ctx, 10*time.Second)
+		// Keep under common L4/idle timeouts (e.g. 15s); poll often when idle
+		fetchCtx, cancelFetch := context.WithTimeout(ctx, 3*time.Second)
 		msg, err := c.reader.FetchMessage(fetchCtx)
 		cancelFetch()
 
