@@ -57,9 +57,10 @@ type RedisConfig struct {
 
 // KafkaConfig holds Kafka settings
 type KafkaConfig struct {
-	Brokers       []string
-	ConsumerGroup string
-	TopicEvents   string
+	Brokers             []string
+	ConsumerGroup       string
+	TopicEvents         string
+	TopicVideoLifecycle string
 }
 
 // FeedMLConfig holds ML service connection settings
@@ -133,9 +134,10 @@ func Load() (*Config, error) {
 			MinIdleConns:     getEnvAsIntOrDefault("REDIS_MIN_IDLE_CONNS", 2),
 		},
 		Kafka: KafkaConfig{
-			Brokers:       strings.Split(getEnvOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),
-			ConsumerGroup: getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service"),
-			TopicEvents:   getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
+			Brokers:             strings.Split(getEnvOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),
+			ConsumerGroup:       getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service-group"),
+			TopicEvents:         getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
+			TopicVideoLifecycle: getEnvOrDefault("KAFKA_TOPIC_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
 		},
 		FeedML: FeedMLConfig{
 			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),

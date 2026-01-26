@@ -30,7 +30,7 @@ func NewEventsConsumer(
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:        cfg.Brokers,
 		GroupID:        cfg.ConsumerGroup,
-		Topic:          cfg.TopicEvents,
+		GroupTopics:    []string{cfg.TopicEvents, cfg.TopicVideoLifecycle},
 		MinBytes:       10e3, // 10KB
 		MaxBytes:       10e6, // 10MB
 		MaxWait:        1 * time.Second,
@@ -47,7 +47,7 @@ func NewEventsConsumer(
 
 // Start starts consuming messages
 func (c *EventsConsumer) Start(ctx context.Context) {
-	log.Printf("Starting unified events consumer for topic: %s", c.cfg.TopicEvents)
+	log.Printf("Starting unified events consumer for topics: %s, %s", c.cfg.TopicEvents, c.cfg.TopicVideoLifecycle)
 
 	for {
 		select {
@@ -62,7 +62,7 @@ func (c *EventsConsumer) Start(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("Error fetching message from %s: %v", c.cfg.TopicEvents, err)
+			log.Printf("Error fetching message: %v", err)
 			continue
 		}
 
