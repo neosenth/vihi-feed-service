@@ -67,9 +67,13 @@ func main() {
 	// Initialize consumers
 	eventsConsumer := consumer.NewEventsConsumer(&cfg.Kafka, videoScoreRepo, feedRepo)
 
-	// Start consumers in background
-	go eventsConsumer.Start(context.Background())
-	defer eventsConsumer.Stop()
+	// Cancellable context for consumer so it can exit on shutdown
+	consumerCtx, consumerCancel := context.WithCancel(context.Background())
+	go eventsConsumer.Start(consumerCtx)
+	defer func() {
+		consumerCancel()
+		eventsConsumer.Stop()
+	}()
 
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
@@ -168,7 +172,8 @@ func main() {
 
 	log.Println("Shutting down service...")
 
-	// Stop consumers first to prevent new data from arriving
+	// Signal consumer to exit, then close the reader
+	consumerCancel()
 	eventsConsumer.Stop()
 	log.Println("Consumers stopped")
 

@@ -3,6 +3,8 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"time"
 
@@ -27,14 +29,32 @@ func NewEventsConsumer(
 	videoScoreRepo *repository.VideoScoreRepository,
 	feedRepo *repository.FeedRepository,
 ) *EventsConsumer {
+	// Dialer tuned for K8s/Cilium: keepalives avoid idle connection drops
+	dialer := &kafka.Dialer{
+		ClientID:  "vihi-feed-service-consumer",
+		Timeout:   30 * time.Second,
+		KeepAlive: 10 * time.Second,
+		DualStack: true,
+	}
+
 	reader := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:        cfg.Brokers,
-		GroupID:        cfg.ConsumerGroup,
-		GroupTopics:    []string{cfg.TopicEvents, cfg.TopicVideoLifecycle},
-		MinBytes:       10e3, // 10KB
-		MaxBytes:       10e6, // 10MB
-		MaxWait:        1 * time.Second,
-		CommitInterval: 1 * time.Second,
+		Brokers:     cfg.Brokers,
+		GroupID:     cfg.ConsumerGroup,
+		GroupTopics: []string{cfg.TopicEvents, cfg.TopicVideoLifecycle},
+		Dialer:      dialer,
+
+		// Below Cilium/L4 idle timeout to keep connection active
+		MaxWait: 500 * time.Millisecond,
+		// Fetch as soon as data is available when topics are quiet
+		MinBytes: 1,
+		MaxBytes: 10e6, // 10MB
+
+		SessionTimeout:    30 * time.Second,
+		RebalanceTimeout:  30 * time.Second,
+		HeartbeatInterval: 3 * time.Second,
+
+		ReadBatchTimeout: 10 * time.Second,
+		CommitInterval:   1 * time.Second,
 	})
 
 	return &EventsConsumer{
@@ -57,12 +77,24 @@ func (c *EventsConsumer) Start(ctx context.Context) {
 		default:
 		}
 
-		msg, err := c.reader.FetchMessage(ctx)
+		fetchCtx, cancelFetch := context.WithTimeout(ctx, 10*time.Second)
+		msg, err := c.reader.FetchMessage(fetchCtx)
+		cancelFetch()
+
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue
+			}
+			if errors.Is(err, io.EOF) {
+				log.Printf("Kafka connection closed, reconnecting: %v", err)
+				time.Sleep(1 * time.Second)
+				continue
+			}
 			log.Printf("Error fetching message: %v", err)
+			time.Sleep(1 * time.Second)
 			continue
 		}
 
