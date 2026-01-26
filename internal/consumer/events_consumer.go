@@ -3,8 +3,7 @@ package consumer
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
+	"fmt"
 	"log"
 	"time"
 
@@ -15,12 +14,14 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// EventsConsumer consumes standardized CloudEvents from Kafka
+// EventsConsumer consumes standardized CloudEvents from Kafka.
+// Uses the same pattern as vihi-media-service consumer (stopChan, readMessage with Background timeout).
 type EventsConsumer struct {
 	reader         *kafka.Reader
 	videoScoreRepo *repository.VideoScoreRepository
 	feedRepo       *repository.FeedRepository
 	cfg            *config.KafkaConfig
+	stopChan       chan struct{}
 }
 
 // NewEventsConsumer creates a new events consumer
@@ -29,12 +30,12 @@ func NewEventsConsumer(
 	videoScoreRepo *repository.VideoScoreRepository,
 	feedRepo *repository.FeedRepository,
 ) *EventsConsumer {
-	// Dialer tuned for K8s/Cilium: keepalives avoid idle connection drops
+	// Custom dialer optimized for Cilium eBPF and K8s networking (same as media-service)
 	dialer := &kafka.Dialer{
 		ClientID:  "vihi-feed-service-consumer",
 		Timeout:   30 * time.Second,
-		KeepAlive: 10 * time.Second,
-		DualStack: true,
+		KeepAlive: 10 * time.Second, // Send keepalives frequently to keep Cilium CT table warm
+		DualStack: true,             // Essential for Cilium's internal pod-to-pod routing
 	}
 
 	reader := kafka.NewReader(kafka.ReaderConfig{
@@ -43,18 +44,21 @@ func NewEventsConsumer(
 		GroupTopics: []string{cfg.TopicEvents, cfg.TopicVideoLifecycle},
 		Dialer:      dialer,
 
-		// Below Cilium/L4 idle timeout to keep connection active
+		// MaxWait MUST be lower than the Cilium/L4 idle timeout (same as media-service)
 		MaxWait: 500 * time.Millisecond,
-		// Fetch as soon as data is available when topics are quiet
-		MinBytes: 1,
-		MaxBytes: 10e6, // 10MB
-
+		// Ensure internal batching doesn't conflict with network timeouts
+		ReadBatchTimeout: 10 * time.Second,
+		// Kafka 4.0 group management
 		SessionTimeout:    30 * time.Second,
 		RebalanceTimeout:  30 * time.Second,
 		HeartbeatInterval: 3 * time.Second,
+		// Fetching optimizations
+		MinBytes: 1,
+		MaxBytes: 10e6,
+		CommitInterval: 1 * time.Second,
 
-		ReadBatchTimeout: 10 * time.Second,
-		CommitInterval:   1 * time.Second,
+		Logger:      nil,
+		ErrorLogger: log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
 	})
 
 	return &EventsConsumer{
@@ -62,56 +66,60 @@ func NewEventsConsumer(
 		videoScoreRepo: videoScoreRepo,
 		feedRepo:       feedRepo,
 		cfg:            cfg,
+		stopChan:       make(chan struct{}),
 	}
 }
 
-// Start starts consuming messages
-func (c *EventsConsumer) Start(ctx context.Context) {
+// Start starts consuming messages (same pattern as media-service: no context, goroutine + stopChan)
+func (c *EventsConsumer) Start() {
 	log.Printf("Starting unified events consumer for topics: %s, %s", c.cfg.TopicEvents, c.cfg.TopicVideoLifecycle)
+	go c.consume()
+}
 
+// Stop stops the consumer: close stopChan then reader (same order as media-service)
+func (c *EventsConsumer) Stop() error {
+	close(c.stopChan)
+	if err := c.reader.Close(); err != nil {
+		return fmt.Errorf("failed to close kafka reader: %w", err)
+	}
+	log.Printf("Stopping events consumer")
+	return nil
+}
+
+// consume is the main consumption loop (same structure as media-service)
+func (c *EventsConsumer) consume() {
 	for {
 		select {
-		case <-ctx.Done():
-			log.Printf("Stopping events consumer")
+		case <-c.stopChan:
 			return
 		default:
-		}
-
-		// Keep under common L4/idle timeouts (e.g. 15s); poll often when idle
-		fetchCtx, cancelFetch := context.WithTimeout(ctx, 3*time.Second)
-		msg, err := c.reader.FetchMessage(fetchCtx)
-		cancelFetch()
-
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				continue
-			}
-			if errors.Is(err, io.EOF) {
-				log.Printf("Kafka connection closed, reconnecting: %v", err)
-				time.Sleep(1 * time.Second)
-				continue
-			}
-			log.Printf("Error fetching message: %v", err)
-			time.Sleep(1 * time.Second)
-			continue
-		}
-
-		if err := c.handleCloudEvent(ctx, msg); err != nil {
-			log.Printf("Error handling cloud event: %v", err)
-		}
-
-		if err := c.reader.CommitMessages(ctx, msg); err != nil {
-			log.Printf("Error committing message: %v", err)
+			c.readMessage()
 		}
 	}
 }
 
-// Stop stops the consumer
-func (c *EventsConsumer) Stop() error {
-	return c.reader.Close()
+// readMessage reads and processes a single message (same approach as media-service: Background timeout, same error handling)
+func (c *EventsConsumer) readMessage() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	msg, err := c.reader.FetchMessage(ctx)
+	if err != nil {
+		if err != context.DeadlineExceeded && err != context.Canceled {
+			log.Printf("Failed to fetch message (retrying in 1s): %v", err)
+			time.Sleep(time.Second) // Prevent hot loop on connection errors
+		}
+		return
+	}
+
+	if err := c.handleCloudEvent(ctx, msg); err != nil {
+		log.Printf("Error handling cloud event: %v", err)
+		return
+	}
+
+	if err := c.reader.CommitMessages(ctx, msg); err != nil {
+		log.Printf("Error committing message: %v", err)
+	}
 }
 
 func (c *EventsConsumer) handleCloudEvent(ctx context.Context, msg kafka.Message) error {

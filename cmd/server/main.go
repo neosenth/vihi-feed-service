@@ -64,16 +64,10 @@ func main() {
 	locationRepo := repository.NewLocationRepository(db)
 	videoScoreRepo := repository.NewVideoScoreRepository(db)
 
-	// Initialize consumers
+	// Initialize consumers (same pattern as media-service: Start() no arg, defer Stop())
 	eventsConsumer := consumer.NewEventsConsumer(&cfg.Kafka, videoScoreRepo, feedRepo)
-
-	// Cancellable context for consumer so it can exit on shutdown
-	consumerCtx, consumerCancel := context.WithCancel(context.Background())
-	go eventsConsumer.Start(consumerCtx)
-	defer func() {
-		consumerCancel()
-		eventsConsumer.Stop()
-	}()
+	eventsConsumer.Start()
+	defer eventsConsumer.Stop()
 
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
@@ -171,11 +165,7 @@ func main() {
 	<-quit
 
 	log.Println("Shutting down service...")
-
-	// Signal consumer to exit, then close the reader
-	consumerCancel()
-	eventsConsumer.Stop()
-	log.Println("Consumers stopped")
+	// Consumer is stopped by defer when main returns (same as media-service)
 
 	// Graceful shutdown with timeout
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
