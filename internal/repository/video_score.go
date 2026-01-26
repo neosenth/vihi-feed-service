@@ -82,7 +82,9 @@ func embeddingForDB(e []float32) interface{} {
 	return pgvector.NewVector(e)
 }
 
-// UpsertVideoScore updates or inserts a video score
+// UpsertVideoScore updates or inserts a video score.
+// PostGIS: $14=lat, $15=lon. ST_MakePoint(x,y) uses x=longitude, y=latitude (PostGIS convention).
+// ::float8 casts are required so lib/pq can determine parameter types ("could not determine data type" otherwise).
 func (r *VideoScoreRepository) UpsertVideoScore(ctx context.Context, score *models.VideoScore) error {
 	query := `
 		INSERT INTO video_scores (
@@ -91,9 +93,9 @@ func (r *VideoScoreRepository) UpsertVideoScore(ctx context.Context, score *mode
 			hourly_views, hourly_engagements, quality_score,
 			latitude, longitude, location, embedding, creator_id
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-			CASE WHEN $14 IS NOT NULL AND $15 IS NOT NULL 
-			     THEN ST_SetSRID(ST_MakePoint($15, $14), 4326)::GEOGRAPHY 
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::float8, $15::float8,
+			CASE WHEN $14 IS NOT NULL AND $15 IS NOT NULL
+			     THEN ST_SetSRID(ST_MakePoint($15::float8, $14::float8), 4326)::geography
 			     ELSE NULL END,
 			$16, $17
 		)
