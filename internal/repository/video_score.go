@@ -8,6 +8,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
+	"github.com/pgvector/pgvector-go"
 )
 
 // VideoScoreRepository handles video engagement scores
@@ -72,6 +73,15 @@ func (r *VideoScoreRepository) GetVideoScores(ctx context.Context, videoIDs []uu
 	return result, nil
 }
 
+// embeddingForDB returns a value suitable for the vector(512) column. lib/pq does not support
+// []float32; pgvector-go implements driver.Valuer for pgvector.Vector. We pass nil for NULL.
+func embeddingForDB(e []float32) interface{} {
+	if len(e) == 0 {
+		return nil
+	}
+	return pgvector.NewVector(e)
+}
+
 // UpsertVideoScore updates or inserts a video score
 func (r *VideoScoreRepository) UpsertVideoScore(ctx context.Context, score *models.VideoScore) error {
 	query := `
@@ -110,7 +120,8 @@ func (r *VideoScoreRepository) UpsertVideoScore(ctx context.Context, score *mode
 		score.VideoID, score.ViewCount, score.LikeCount, score.CommentCount,
 		score.ShareCount, score.BookmarkCount, score.EngagementRate, score.CompletionRate,
 		score.AvgWatchPercentage, score.SkipRate, score.HourlyViews, score.HourlyEngagements,
-		score.QualityScore, score.Latitude, score.Longitude, score.Embedding, score.CreatorID,
+		score.QualityScore, score.Latitude, score.Longitude,
+		embeddingForDB(score.Embedding), score.CreatorID,
 	)
 	return err
 }
