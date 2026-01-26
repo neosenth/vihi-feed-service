@@ -1,66 +1,69 @@
 # Build stage
 FROM cr.xsenth.com/library/golang:1.25.6-alpine3.23 AS builder
 
-# Install git and ca-certificates (needed for fetching dependencies)
-RUN apk add --no-cache git ca-certificates tzdata
+# Install build dependencies including FFmpeg
+RUN apk add --no-cache \
+    git \
+    make \
+    ca-certificates
 
-# Set working directory
-WORKDIR /app
+WORKDIR /build
 
 # Copy .netrc for private repository access
 COPY .netrc /root/.netrc
-RUN chmod 600 /root/.netrc
+RUN chmod 600 /root/.netrc    
 
 # Copy go mod files
 COPY go.mod go.sum ./
-
-# Download dependencies
 RUN go mod download
 
 # Copy source code
 COPY . .
 
 # Build the application
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /app/bin/vihi-feed-service ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -ldflags="-s -w" \
+    -o server \
+    ./cmd/server
 
 # Migrate stage - get golang-migrate binary
 FROM cr.xsenth.com/library/migrate/migrate:v4.19.1 AS migrate
 
-# Final stage
+# Runtime stage
 FROM cr.xsenth.com/library/alpine:3.23
 
-# Install ca-certificates for HTTPS requests
-RUN apk --no-cache add ca-certificates tzdata wget
+# Install runtime dependencies
+RUN apk add --no-cache \
+    ca-certificates \
+    tzdata
 
 # Create non-root user
-RUN addgroup -g 1001 -S vihi && \
-    adduser -u 1001 -S vihi -G vihi
+RUN addgroup -g 1000 vihi && \
+    adduser -D -u 1000 -G vihi vihi
 
-# Set working directory
 WORKDIR /app
 
 # Copy binary from builder
-COPY --from=builder /app/bin/vihi-feed-service .
+COPY --from=builder /build/server .
 
-# Copy migrations (for running migrations)
-COPY --from=builder /app/migrations ./migrations
+# Copy migrations
+COPY --from=builder /build/migrations ./migrations
 
-# Copy migrate binary for init container usage
+# Copy migrate binary
 COPY --from=migrate /usr/local/bin/migrate /usr/local/bin/migrate
 
-# Change ownership to non-root user
+# Change ownership
 RUN chown -R vihi:vihi /app
 
 # Switch to non-root user
 USER vihi
 
 # Expose port
-EXPOSE 8080
+EXPOSE 8006
 
 # Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+    CMD wget --no-verbose --tries=1 --spider http://localhost:8007/health || exit 1
 
 # Run the application
-ENTRYPOINT ["./vihi-feed-service"]
-
+CMD ["./server"]

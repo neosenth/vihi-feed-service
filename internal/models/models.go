@@ -263,13 +263,13 @@ type CloudEventEnvelope struct {
 
 // Event types consumed by feed-service
 const (
-	EventTypeLikeCreated    = "video.like.created"
-	EventTypeLikeDeleted    = "video.like.deleted"
-	EventTypeCommentCreated = "video.comment.created"
-	EventTypeCommentUpdated = "video.comment.updated"
-	EventTypeCommentDeleted = "video.comment.deleted"
-	EventTypeShareCreated   = "video.share.created"
-	EventTypeViewStarted    = "video.view.started"
-	EventTypeViewCompleted  = "video.view.completed"
+	EventTypeLikeCreated    = "interaction.like.created"
+	EventTypeLikeDeleted    = "interaction.like.deleted"
+	EventTypeCommentCreated = "interaction.comment.created"
+	EventTypeCommentUpdated = "interaction.comment.updated"
+	EventTypeCommentDeleted = "interaction.comment.deleted"
+	EventTypeShareCreated   = "interaction.share.created"
+	EventTypeViewStarted    = "interaction.view.started"
+	EventTypeViewCompleted  = "interaction.view.completed"
 	EventTypeVideoCreated   = "video.upload.completed"
 )
