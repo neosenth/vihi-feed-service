@@ -9,22 +9,28 @@ import (
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	videov1 "git.xsenth.com/neosenth/vihi-gen-go/video/v1"
 	"github.com/google/uuid"
 )
 
 // FeedService handles feed generation and management
 type FeedService struct {
-	feedRepo       *repository.FeedRepository
-	locationRepo   *repository.LocationRepository
-	videoScoreRepo *repository.VideoScoreRepository
-	cache          *cache.FeedCache
-	mlClient       *mlclient.Client
-	config         *config.FeedSettings
+	feedRepo           *repository.FeedRepository
+	locationRepo       *repository.LocationRepository
+	videoScoreRepo     *repository.VideoScoreRepository
+	cache              *cache.FeedCache
+	mlClient           *mlclient.Client
+	interactionClient  *interactionclient.Client
+	interactionEnabled bool
+	videoClient        *videoclient.Client
+	config             *config.FeedSettings
 }
 
 // NewFeedService creates a new feed service
@@ -34,15 +40,21 @@ func NewFeedService(
 	videoScoreRepo *repository.VideoScoreRepository,
 	cache *cache.FeedCache,
 	mlClient *mlclient.Client,
+	interactionClient *interactionclient.Client,
+	interactionEnabled bool,
+	videoClient *videoclient.Client,
 	cfg *config.FeedSettings,
 ) *FeedService {
 	return &FeedService{
-		feedRepo:       feedRepo,
-		locationRepo:   locationRepo,
-		videoScoreRepo: videoScoreRepo,
-		cache:          cache,
-		mlClient:       mlClient,
-		config:         cfg,
+		feedRepo:           feedRepo,
+		locationRepo:       locationRepo,
+		videoScoreRepo:     videoScoreRepo,
+		cache:              cache,
+		mlClient:           mlClient,
+		interactionClient:  interactionClient,
+		interactionEnabled: interactionEnabled,
+		videoClient:       videoClient,
+		config:             cfg,
 	}
 }
 
@@ -58,7 +70,9 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		if end > len(cached) {
 			end = len(cached)
 		}
-		return cached[start:end], int64(len(cached)), nil
+		out := cached[start:end]
+		s.enrichWithInteractionState(ctx, userID, out)
+		return out, int64(len(cached)), nil
 	}
 
 	// Get user's engagement profile for personalization
@@ -181,7 +195,9 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		end = len(candidates)
 	}
 
-	return candidates[start:end], int64(len(candidates)), nil
+	out := candidates[start:end]
+	s.enrichWithInteractionState(ctx, userID, out)
+	return out, int64(len(candidates)), nil
 }
 
 // GetFollowingFeed returns videos from followed creators
@@ -196,7 +212,9 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 		if end > len(cached) {
 			end = len(cached)
 		}
-		return cached[start:end], int64(len(cached)), false, nil
+		out := cached[start:end]
+		s.enrichWithInteractionState(ctx, userID, out)
+		return out, int64(len(cached)), false, nil
 	}
 
 	if len(followingIDs) == 0 {
@@ -254,7 +272,9 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 		end = len(candidates)
 	}
 
-	return candidates[start:end], int64(len(candidates)), hasNew, nil
+	out := candidates[start:end]
+	s.enrichWithInteractionState(ctx, userID, out)
+	return out, int64(len(candidates)), hasNew, nil
 }
 
 // GetNearbyFeed returns videos near user's location
@@ -280,7 +300,9 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 		if end > len(cached) {
 			end = len(cached)
 		}
-		return cached[start:end], int64(len(cached)), nil
+		out := cached[start:end]
+		s.enrichWithInteractionState(ctx, userID, out)
+		return out, int64(len(cached)), nil
 	}
 
 	// Get nearby videos
@@ -328,11 +350,13 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 		end = len(candidates)
 	}
 
-	return candidates[start:end], total, nil
+	out := candidates[start:end]
+	s.enrichWithInteractionState(ctx, userID, out)
+	return out, total, nil
 }
 
-// GetTrendingFeed returns trending videos
-func (s *FeedService) GetTrendingFeed(ctx context.Context, period, countryCode string, page, pageSize int) ([]models.FeedVideo, int64, error) {
+// GetTrendingFeed returns trending videos. userID may be uuid.Nil for unauthenticated callers (no enrichment).
+func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, period, countryCode string, page, pageSize int) ([]models.FeedVideo, int64, error) {
 	if period == "" {
 		period = models.TrendingPeriodDaily
 	}
@@ -347,7 +371,9 @@ func (s *FeedService) GetTrendingFeed(ctx context.Context, period, countryCode s
 		if end > len(cached) {
 			end = len(cached)
 		}
-		return cached[start:end], int64(len(cached)), nil
+		out := cached[start:end]
+		s.enrichWithInteractionState(ctx, userID, out)
+		return out, int64(len(cached)), nil
 	}
 
 	// Get from database
@@ -397,7 +423,90 @@ func (s *FeedService) GetTrendingFeed(ctx context.Context, period, countryCode s
 		end = len(candidates)
 	}
 
-	return candidates[start:end], total, nil
+	out := candidates[start:end]
+	s.enrichWithInteractionState(ctx, userID, out)
+	return out, total, nil
+}
+
+// GetCreatorFeed returns videos for a creator (calls InternalVideoService.GetUserVideos, enriches with engagement + interaction).
+// When viewerID == creatorID (own profile), passes requesting_user_id so the video service returns all visibilities (processing/draft).
+func (s *FeedService) GetCreatorFeed(ctx context.Context, viewerID, creatorID uuid.UUID, limit, offset int) ([]models.FeedVideo, int64, *models.CreatorSummary, error) {
+	if s.videoClient == nil {
+		return nil, 0, nil, errutil.ErrInternal
+	}
+	requestingUserID := ""
+	if viewerID == creatorID {
+		requestingUserID = creatorID.String()
+	}
+	videos, total, err := s.videoClient.GetUserVideos(ctx, creatorID.String(), requestingUserID, limit, offset)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	out, err := s.discoveryVideosToFeed(ctx, viewerID, videos)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	var creator *models.CreatorSummary
+	if len(out) > 0 && out[0].Creator != nil {
+		creator = out[0].Creator
+	}
+	return out, total, creator, nil
+}
+
+// GetVideosByHashtag returns videos with the given hashtag (calls InternalVideoService, enriches with interaction).
+func (s *FeedService) GetVideosByHashtag(ctx context.Context, userID uuid.UUID, hashtag string, limit, offset int) ([]models.FeedVideo, int64, error) {
+	if s.videoClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	videos, total, err := s.videoClient.GetVideosByHashtag(ctx, hashtag, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, err := s.discoveryVideosToFeed(ctx, userID, videos)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// GetVideosByLocation returns videos near the location.
+func (s *FeedService) GetVideosByLocation(ctx context.Context, userID uuid.UUID, lat, lng, radiusKm float64, limit, offset int) ([]models.FeedVideo, int64, error) {
+	if s.videoClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	videos, total, err := s.videoClient.GetVideosByLocation(ctx, lat, lng, radiusKm, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, err := s.discoveryVideosToFeed(ctx, userID, videos)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// SearchVideos returns videos matching the query.
+func (s *FeedService) SearchVideos(ctx context.Context, userID uuid.UUID, query string, limit, offset int) ([]models.FeedVideo, int64, error) {
+	if s.videoClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	videos, total, err := s.videoClient.SearchVideos(ctx, query, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, err := s.discoveryVideosToFeed(ctx, userID, videos)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// SearchHashtags returns hashtags matching the query (delegates to InternalVideoService).
+func (s *FeedService) SearchHashtags(ctx context.Context, query string, limit int32) ([]*videov1.Hashtag, error) {
+	if s.videoClient == nil {
+		return nil, errutil.ErrInternal
+	}
+	return s.videoClient.SearchHashtags(ctx, query, limit)
 }
 
 // UpdateUserLocation updates user's location
@@ -499,6 +608,110 @@ func (s *FeedService) NotInterested(ctx context.Context, userID uuid.UUID, conte
 // RefreshFeed forces a feed refresh
 func (s *FeedService) RefreshFeed(ctx context.Context, userID uuid.UUID, feedType string) error {
 	return s.cache.InvalidateFeed(ctx, userID, feedType)
+}
+
+// discoveryVideosToFeed converts InternalVideoService Video list to FeedVideo with scores and interaction state.
+func (s *FeedService) discoveryVideosToFeed(ctx context.Context, userID uuid.UUID, videos []*videov1.Video) ([]models.FeedVideo, error) {
+	if len(videos) == 0 {
+		return nil, nil
+	}
+	videoIDs := make([]uuid.UUID, 0, len(videos))
+	for _, v := range videos {
+		if v == nil || v.Id == "" {
+			continue
+		}
+		id, err := uuid.Parse(v.Id)
+		if err != nil {
+			continue
+		}
+		videoIDs = append(videoIDs, id)
+	}
+	scores, _ := s.videoScoreRepo.GetVideoScores(ctx, videoIDs)
+	out := make([]models.FeedVideo, 0, len(videos))
+	for _, v := range videos {
+		if v == nil || v.Id == "" {
+			continue
+		}
+		id, err := uuid.Parse(v.Id)
+		if err != nil {
+			continue
+		}
+		creatorID, _ := uuid.Parse(v.UserId)
+		fv := models.FeedVideo{
+			VideoID:      id,
+			CreatorID:    creatorID,
+			Hashtags:     v.Hashtags,
+			CreatedAt:    time.Unix(v.CreatedAt, 0),
+			PublishedAt:  time.Unix(v.PublishedAt, 0),
+		}
+		if v.Creator != nil {
+			fv.Creator = &models.CreatorSummary{
+				ID:          creatorID,
+				Username:    v.Creator.Username,
+				DisplayName: v.Creator.Username,
+				AvatarURL:   v.Creator.AvatarUrl,
+			}
+			if v.Creator.Id != "" {
+				fv.Creator.ID, _ = uuid.Parse(v.Creator.Id)
+			}
+		}
+		if v.Location != nil {
+			fv.Location = &models.Location{
+				Latitude:  v.Location.Latitude,
+				Longitude: v.Location.Longitude,
+				PlaceName: v.Location.PlaceName,
+			}
+		}
+		if v.Sound != nil {
+			soundID, _ := uuid.Parse(v.Sound.Id)
+			fv.Sound = &models.SoundInfo{
+				ID:       soundID,
+				Title:    v.Sound.Title,
+				Artist:   v.Sound.Artist,
+				CoverURL: v.Sound.CoverUrl,
+				UseCount: v.Sound.UseCount,
+			}
+		}
+		if score := scores[id]; score != nil {
+			fv.ViewCount = score.ViewCount
+			fv.LikeCount = score.LikeCount
+			fv.CommentCount = score.CommentCount
+			fv.ShareCount = score.ShareCount
+			fv.BookmarkCount = score.BookmarkCount
+		}
+		// Owner view: pass through visibility and status for "Processing" / "Draft" UI
+		if v.Visibility != videov1.VideoVisibility_VIDEO_VISIBILITY_UNSPECIFIED {
+			fv.Visibility = v.Visibility.String()
+		}
+		if v.Status != videov1.VideoStatus_VIDEO_STATUS_UNSPECIFIED {
+			fv.VideoStatus = v.Status.String()
+		}
+		out = append(out, fv)
+	}
+	s.enrichWithInteractionState(ctx, userID, out)
+	return out, nil
+}
+
+// enrichWithInteractionState sets is_liked and is_bookmarked on videos using the interaction service.
+func (s *FeedService) enrichWithInteractionState(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
+	if s.interactionClient == nil || !s.interactionEnabled || len(videos) == 0 || userID == uuid.Nil {
+		return
+	}
+	videoIDs := make([]uuid.UUID, len(videos))
+	for i := range videos {
+		videoIDs[i] = videos[i].VideoID
+	}
+	states, err := s.interactionClient.BatchGetVideoInteractionStates(ctx, userID, videoIDs)
+	if err != nil {
+		log.Printf("Feed: failed to get interaction states: %v", err)
+		return
+	}
+	for i := range videos {
+		if state, ok := states[videos[i].VideoID]; ok {
+			videos[i].IsLiked = state.IsLiked
+			videos[i].IsBookmarked = state.IsBookmarked
+		}
+	}
 }
 
 // Helper methods

@@ -149,15 +149,13 @@ type FeedImpression struct {
 	ShownAt     time.Time       `db:"shown_at"`
 }
 
-// FeedVideo represents a video in the feed with all display data
+// FeedVideo represents a video in the feed. Video metadata (description, thumbnail, URL, duration)
+// is not included; clients fetch from video service.
+// Visibility and VideoStatus are set only for owner view (GetCreatorFeed when viewer == creator).
 type FeedVideo struct {
 	VideoID            uuid.UUID
 	CreatorID          uuid.UUID
 	Creator            *CreatorSummary
-	Description        string
-	ThumbnailURL       string
-	VideoURL           string
-	DurationMs         int32
 	Location           *Location
 	DistanceKm         float64
 	ViewCount          int64
@@ -173,6 +171,9 @@ type FeedVideo struct {
 	CreatedAt          time.Time
 	PublishedAt        time.Time
 	FeedReason         *FeedReason
+	// Owner-only: visibility (e.g. "public", "private") and video_status (e.g. "VIDEO_STATUS_PROCESSING", "VIDEO_STATUS_READY")
+	Visibility  string
+	VideoStatus string
 }
 
 // CreatorSummary represents compact creator info

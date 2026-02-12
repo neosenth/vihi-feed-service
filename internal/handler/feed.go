@@ -111,10 +111,11 @@ func (h *FeedHandler) GetNearbyFeed(ctx context.Context, req *connect.Request[fe
 
 // GetTrendingFeed returns trending videos
 func (h *FeedHandler) GetTrendingFeed(ctx context.Context, req *connect.Request[feedv1.GetTrendingFeedRequest]) (*connect.Response[feedv1.GetTrendingFeedResponse], error) {
+	userID, _ := middleware.GetUserID(ctx)
 	period := trendingPeriodToString(req.Msg.Period)
 	page, pageSize := extractPagination(req.Msg.Pagination)
 
-	videos, total, err := h.feedService.GetTrendingFeed(ctx, period, req.Msg.CountryCode, page, pageSize)
+	videos, total, err := h.feedService.GetTrendingFeed(ctx, userID, period, req.Msg.CountryCode, page, pageSize)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -159,12 +160,120 @@ func (h *FeedHandler) GetHashtagFeed(ctx context.Context, req *connect.Request[f
 	}), nil
 }
 
-// GetCreatorFeed returns videos from a specific creator
+// GetCreatorFeed returns videos from a specific creator (FeedVideo with engagement + interaction state).
 func (h *FeedHandler) GetCreatorFeed(ctx context.Context, req *connect.Request[feedv1.GetCreatorFeedRequest]) (*connect.Response[feedv1.GetCreatorFeedResponse], error) {
-	// TODO: Implement creator feed
-	return connect.NewResponse(&feedv1.GetCreatorFeedResponse{
-		Videos: []*feedv1.FeedVideo{},
+	viewerID, _ := middleware.GetUserID(ctx)
+	creatorID, err := uuid.Parse(req.Msg.CreatorId)
+	if err != nil {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	offset := (page - 1) * pageSize
+	videos, total, creator, err := h.feedService.GetCreatorFeed(ctx, viewerID, creatorID, pageSize, offset)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	resp := &feedv1.GetCreatorFeedResponse{
+		Videos:     feedVideosToProto(videos),
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}
+	if creator != nil {
+		resp.Creator = &feedv1.CreatorSummary{
+			Id:          creator.ID.String(),
+			Username:    creator.Username,
+			DisplayName: creator.DisplayName,
+			AvatarUrl:   creator.AvatarURL,
+			IsVerified:  creator.IsVerified,
+		}
+	}
+	return connect.NewResponse(resp), nil
+}
+
+// GetVideosByHashtag returns videos with the given hashtag (FeedVideo with engagement + interaction state).
+func (h *FeedHandler) GetVideosByHashtag(ctx context.Context, req *connect.Request[feedv1.GetVideosByHashtagRequest]) (*connect.Response[feedv1.GetVideosByHashtagResponse], error) {
+	userID, _ := middleware.GetUserID(ctx)
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	hashtag := req.Msg.Hashtag
+	if hashtag == "" {
+		return connect.NewResponse(&feedv1.GetVideosByHashtagResponse{
+			Videos:     []*feedv1.FeedVideo{},
+			TotalCount: 0,
+			Pagination: createPaginationResponse(page, pageSize, 0),
+		}), nil
+	}
+	offset := (page - 1) * pageSize
+	videos, total, err := h.feedService.GetVideosByHashtag(ctx, userID, hashtag, pageSize, offset)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetVideosByHashtagResponse{
+		Videos:     feedVideosToProto(videos),
+		TotalCount: total,
+		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
+}
+
+// GetVideosByLocation returns videos near the given location.
+func (h *FeedHandler) GetVideosByLocation(ctx context.Context, req *connect.Request[feedv1.GetVideosByLocationRequest]) (*connect.Response[feedv1.GetVideosByLocationResponse], error) {
+	userID, _ := middleware.GetUserID(ctx)
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	radiusKm := req.Msg.RadiusKm
+	if radiusKm <= 0 {
+		radiusKm = 10
+	}
+	offset := (page - 1) * pageSize
+	videos, total, err := h.feedService.GetVideosByLocation(ctx, userID, req.Msg.Latitude, req.Msg.Longitude, radiusKm, pageSize, offset)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetVideosByLocationResponse{
+		Videos:     feedVideosToProto(videos),
+		TotalCount: total,
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}), nil
+}
+
+// SearchVideos returns videos matching the query.
+func (h *FeedHandler) SearchVideos(ctx context.Context, req *connect.Request[feedv1.SearchVideosRequest]) (*connect.Response[feedv1.SearchVideosResponse], error) {
+	userID, _ := middleware.GetUserID(ctx)
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	offset := (page - 1) * pageSize
+	videos, total, err := h.feedService.SearchVideos(ctx, userID, req.Msg.Query, pageSize, offset)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.SearchVideosResponse{
+		Videos:     feedVideosToProto(videos),
+		TotalCount: total,
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}), nil
+}
+
+// SearchHashtags returns hashtags matching the query.
+func (h *FeedHandler) SearchHashtags(ctx context.Context, req *connect.Request[feedv1.SearchHashtagsRequest]) (*connect.Response[feedv1.SearchHashtagsResponse], error) {
+	limit := req.Msg.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	hashtags, err := h.feedService.SearchHashtags(ctx, req.Msg.Query, limit)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	out := make([]*feedv1.HashtagSummary, 0, len(hashtags))
+	for _, ht := range hashtags {
+		if ht == nil {
+			continue
+		}
+		out = append(out, &feedv1.HashtagSummary{
+			Id:       ht.Id,
+			Name:     ht.Name,
+			UseCount: ht.UseCount,
+		})
+	}
+	return connect.NewResponse(&feedv1.SearchHashtagsResponse{Hashtags: out}), nil
 }
 
 // UpdateLocation updates user's current location
@@ -336,10 +445,6 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 		result[i] = &feedv1.FeedVideo{
 			VideoId:            v.VideoID.String(),
 			CreatorId:          v.CreatorID.String(),
-			Description:        v.Description,
-			ThumbnailUrl:       v.ThumbnailURL,
-			VideoUrl:           v.VideoURL,
-			DurationMs:         v.DurationMs,
 			Location:           locationToProto(v.Location),
 			DistanceKm:         v.DistanceKm,
 			ViewCount:          v.ViewCount,
@@ -377,6 +482,12 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 				CoverUrl: v.Sound.CoverURL,
 				UseCount: v.Sound.UseCount,
 			}
+		}
+		if v.Visibility != "" {
+			result[i].Visibility = &v.Visibility
+		}
+		if v.VideoStatus != "" {
+			result[i].VideoStatus = &v.VideoStatus
 		}
 	}
 	return result

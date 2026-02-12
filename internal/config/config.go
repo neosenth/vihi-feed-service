@@ -10,12 +10,26 @@ import (
 
 // Config holds all service configuration
 type Config struct {
-	Service  ServiceConfig
-	Database DatabaseConfig
-	Redis    RedisConfig
-	Kafka    KafkaConfig
-	FeedML   FeedMLConfig
-	Feed     FeedSettings
+	Service     ServiceConfig
+	Database    DatabaseConfig
+	Redis       RedisConfig
+	Kafka       KafkaConfig
+	FeedML      FeedMLConfig
+	Feed        FeedSettings
+	Interaction InteractionConfig
+	Video       VideoServiceConfig
+}
+
+// InteractionConfig holds interaction service connection (for BatchGetVideoInteractionStates).
+type InteractionConfig struct {
+	ServiceURL string
+	Enabled    bool
+}
+
+// VideoServiceConfig holds InternalVideoService connection (for discovery: GetVideosByHashtag, etc.).
+type VideoServiceConfig struct {
+	ServiceURL string
+	Timeout    time.Duration
 }
 
 // ServiceConfig holds server settings
@@ -169,6 +183,14 @@ func Load() (*Config, error) {
 			EngagementWeight: getEnvAsFloatOrDefault("FEED_ENGAGEMENT_WEIGHT", 0.25),
 			RecencyWeight:    getEnvAsFloatOrDefault("FEED_RECENCY_WEIGHT", 0.25),
 			AffinityWeight:   getEnvAsFloatOrDefault("FEED_AFFINITY_WEIGHT", 0.25),
+		},
+		Interaction: InteractionConfig{
+			ServiceURL: getEnvOrDefault("INTERACTION_SERVICE_URL", "http://localhost:8083"),
+			Enabled:    getEnvAsBoolOrDefault("INTERACTION_SERVICE_ENABLED", true),
+		},
+		Video: VideoServiceConfig{
+			ServiceURL: getEnvOrDefault("VIDEO_SERVICE_URL", "http://localhost:8082"),
+			Timeout:    getEnvAsDurationOrDefault("VIDEO_SERVICE_TIMEOUT", 10*time.Second),
 		},
 	}
 

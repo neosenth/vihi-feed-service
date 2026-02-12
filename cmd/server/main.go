@@ -16,10 +16,12 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
@@ -75,6 +77,20 @@ func main() {
 	// Initialize ML client
 	mlClient := mlclient.NewClient(&cfg.FeedML)
 
+	// Initialize interaction client for is_liked / is_bookmarked
+	var interactionClient *interactionclient.Client
+	if cfg.Interaction.Enabled && cfg.Interaction.ServiceURL != "" {
+		interactionClient = interactionclient.NewClient(cfg.Interaction.ServiceURL, nil)
+		log.Println("Interaction service enabled for feed enrichment")
+	}
+
+	// Initialize video client for discovery (GetVideosByHashtag, GetVideosByLocation, SearchVideos, SearchHashtags)
+	var videoClient *videoclient.Client
+	if cfg.Video.ServiceURL != "" {
+		videoClient = videoclient.NewClient(cfg.Video.ServiceURL, cfg.Video.Timeout)
+		log.Println("Video service (InternalVideoService) enabled for discovery")
+	}
+
 	// Initialize service
 	feedService := service.NewFeedService(
 		feedRepo,
@@ -82,6 +98,9 @@ func main() {
 		videoScoreRepo,
 		feedCache,
 		mlClient,
+		interactionClient,
+		cfg.Interaction.Enabled,
+		videoClient,
 		&cfg.Feed,
 	)
 
