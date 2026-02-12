@@ -2,11 +2,13 @@ package handler
 
 import (
 	"context"
+	"log"
 
 	"connectrpc.com/connect"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
@@ -17,11 +19,12 @@ import (
 // FeedHandler implements the FeedService Connect-RPC handler
 type FeedHandler struct {
 	feedService *service.FeedService
+	userClient  *userclient.Client // optional: for resolving following IDs (InternalUserService)
 }
 
-// NewFeedHandler creates a new feed handler
-func NewFeedHandler(feedService *service.FeedService) *FeedHandler {
-	return &FeedHandler{feedService: feedService}
+// NewFeedHandler creates a new feed handler. userClient may be nil (following feed will be empty).
+func NewFeedHandler(feedService *service.FeedService, userClient *userclient.Client) *FeedHandler {
+	return &FeedHandler{feedService: feedService, userClient: userClient}
 }
 
 // Ensure FeedHandler implements the interface
@@ -64,8 +67,17 @@ func (h *FeedHandler) GetFollowingFeed(ctx context.Context, req *connect.Request
 
 	page, pageSize := extractPagination(req.Msg.Pagination)
 
-	// TODO: Get following IDs from user service
-	followingIDs := []uuid.UUID{}
+	var followingIDs []uuid.UUID
+	if h.userClient != nil {
+		// Single page of up to 500 followed creators (InternalUserService.GetFollowing)
+		ids, _, err := h.userClient.GetFollowing(ctx, userID, 500, 0)
+		if err != nil {
+			log.Printf("GetFollowingFeed: failed to get following IDs: %v", err)
+			// Degrade to empty following feed
+		} else {
+			followingIDs = ids
+		}
+	}
 
 	videos, total, hasNew, err := h.feedService.GetFollowingFeed(ctx, userID, followingIDs, page, pageSize, req.Msg.IncludeSeen)
 	if err != nil {

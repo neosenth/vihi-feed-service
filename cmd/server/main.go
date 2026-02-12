@@ -21,6 +21,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
 	"github.com/jmoiron/sqlx"
@@ -91,6 +92,13 @@ func main() {
 		log.Println("Video service (InternalVideoService) enabled for discovery")
 	}
 
+	// Initialize user client for following feed (InternalUserService.GetFollowing)
+	var feedUserClient *userclient.Client
+	if cfg.User.ServiceURL != "" {
+		feedUserClient = userclient.NewClient(cfg.User.ServiceURL, cfg.User.Timeout)
+		log.Println("User service (InternalUserService) enabled for following feed")
+	}
+
 	// Initialize service
 	feedService := service.NewFeedService(
 		feedRepo,
@@ -105,7 +113,7 @@ func main() {
 	)
 
 	// Initialize handler
-	feedHandler := handler.NewFeedHandler(feedService)
+	feedHandler := handler.NewFeedHandler(feedService, feedUserClient)
 	internalFeedHandler := handler.NewInternalFeedServiceHandler(feedService)
 
 	// Create interceptors

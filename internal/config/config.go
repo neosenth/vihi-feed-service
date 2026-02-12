@@ -18,6 +18,13 @@ type Config struct {
 	Feed        FeedSettings
 	Interaction InteractionConfig
 	Video       VideoServiceConfig
+	User        UserServiceConfig
+}
+
+// UserServiceConfig holds InternalUserService connection (for GetFollowing - following feed).
+type UserServiceConfig struct {
+	ServiceURL string
+	Timeout    time.Duration
 }
 
 // InteractionConfig holds interaction service connection (for BatchGetVideoInteractionStates).
@@ -191,6 +198,10 @@ func Load() (*Config, error) {
 		Video: VideoServiceConfig{
 			ServiceURL: getEnvOrDefault("VIDEO_SERVICE_URL", "http://localhost:8082"),
 			Timeout:    getEnvAsDurationOrDefault("VIDEO_SERVICE_TIMEOUT", 10*time.Second),
+		},
+		User: UserServiceConfig{
+			ServiceURL: getEnvOrDefault("USER_SERVICE_URL", "http://localhost:8001"),
+			Timeout:    getEnvAsDurationOrDefault("USER_SERVICE_TIMEOUT", 10*time.Second),
 		},
 	}
 
