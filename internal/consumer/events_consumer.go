@@ -3,8 +3,9 @@ package consumer
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"log"
+	"net"
 	"time"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
@@ -14,46 +15,68 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-// EventsConsumer consumes standardized CloudEvents from Kafka using a single reader
-// and GroupTopics for both events and video-lifecycle (kafka-go v0.4.50).
+// topicReader pairs a kafka.Reader with its topic name for logging and lifecycle.
+type topicReader struct {
+	reader *kafka.Reader
+	topic  string
+}
+
+// EventsConsumer consumes CloudEvents from Kafka using one reader per topic
+// (same pattern as media-service and notification-service) to avoid GroupTopics
+// I/O timeouts in K8s/Cilium. Uses kafka-go v0.4.50.
 type EventsConsumer struct {
-	reader         *kafka.Reader
+	readers        []topicReader
 	videoScoreRepo *repository.VideoScoreRepository
 	feedRepo       *repository.FeedRepository
 	cfg            *config.KafkaConfig
 	stopChan       chan struct{}
 }
 
-// NewEventsConsumer creates a new events consumer with one reader for both topics (GroupTopics).
+// NewEventsConsumer creates a new events consumer with one reader per topic,
+// aligned with media-service: single Topic, StartOffset LastOffset, Cilium-friendly dialer and timeouts.
 func NewEventsConsumer(
 	cfg *config.KafkaConfig,
 	videoScoreRepo *repository.VideoScoreRepository,
 	feedRepo *repository.FeedRepository,
 ) *EventsConsumer {
+	// Dialer optimized for Cilium eBPF and K8s (same as media-service)
 	dialer := &kafka.Dialer{
 		ClientID:  "vihi-feed-service-consumer",
 		Timeout:   30 * time.Second,
 		KeepAlive: 10 * time.Second,
 		DualStack: true,
 	}
-	reader := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:          cfg.Brokers,
-		GroupID:          cfg.ConsumerGroup,
-		GroupTopics:      []string{cfg.TopicEvents, cfg.TopicVideoLifecycle},
-		Dialer:           dialer,
-		MaxWait:          500 * time.Millisecond,
-		ReadBatchTimeout: 10 * time.Second,
-		SessionTimeout:   30 * time.Second,
-		RebalanceTimeout: 30 * time.Second,
-		HeartbeatInterval: 3 * time.Second,
-		MinBytes:         1,
-		MaxBytes:         10e6,
-		CommitInterval:   1 * time.Second,
-		Logger:           nil,
-		ErrorLogger:      log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
-	})
+
+	topics := []string{cfg.TopicEvents, cfg.TopicVideoLifecycle}
+	readers := make([]topicReader, 0, len(topics))
+
+	for _, topic := range topics {
+		reader := kafka.NewReader(kafka.ReaderConfig{
+			Brokers:     cfg.Brokers,
+			GroupID:     cfg.ConsumerGroup,
+			Topic:       topic,
+			StartOffset: kafka.LastOffset,
+			Dialer:      dialer,
+
+			MaxWait:           500 * time.Millisecond,
+			ReadBatchTimeout: 10 * time.Second,
+
+			SessionTimeout:    30 * time.Second,
+			RebalanceTimeout:  30 * time.Second,
+			HeartbeatInterval: 3 * time.Second,
+
+			MinBytes:       1,
+			MaxBytes:       10e6,
+			CommitInterval: 1 * time.Second,
+
+			Logger:      nil,
+			ErrorLogger: log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
+		})
+		readers = append(readers, topicReader{reader: reader, topic: topic})
+	}
+
 	return &EventsConsumer{
-		reader:         reader,
+		readers:        readers,
 		videoScoreRepo: videoScoreRepo,
 		feedRepo:       feedRepo,
 		cfg:            cfg,
@@ -61,45 +84,57 @@ func NewEventsConsumer(
 	}
 }
 
-// Start starts consuming messages: one goroutine, one reader for both topics.
+// Start starts one goroutine per topic reader (same pattern as notification-service).
 func (c *EventsConsumer) Start() {
-	log.Printf("Starting unified events consumer for topics: %s, %s", c.cfg.TopicEvents, c.cfg.TopicVideoLifecycle)
-	go c.consume()
+	for _, tr := range c.readers {
+		tr := tr
+		log.Printf("Starting events consumer for topic: %s", tr.topic)
+		go c.consumeTopic(tr.reader, tr.topic)
+	}
 }
 
-// Stop stops the consumer: close stopChan then the reader.
+// Stop stops all consumers: close stopChan then close each reader.
 func (c *EventsConsumer) Stop() error {
 	close(c.stopChan)
-	if err := c.reader.Close(); err != nil {
-		return fmt.Errorf("failed to close kafka reader: %w", err)
+	for _, tr := range c.readers {
+		if err := tr.reader.Close(); err != nil {
+			log.Printf("Error closing kafka reader for topic %s: %v", tr.topic, err)
+		}
 	}
-	log.Printf("Stopping events consumer")
+	log.Printf("Stopped events consumer")
 	return nil
 }
 
-// consume is the main consumption loop.
-func (c *EventsConsumer) consume() {
+// consumeTopic is the main loop for one reader (one topic).
+func (c *EventsConsumer) consumeTopic(reader *kafka.Reader, topic string) {
 	for {
 		select {
 		case <-c.stopChan:
 			return
 		default:
-			c.readMessage()
+			c.readMessage(reader, topic)
 		}
 	}
 }
 
-// readMessage reads and processes a single message (Background timeout, same error handling as media-service).
-func (c *EventsConsumer) readMessage() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+// readMessage fetches one message, handles it, and commits. Uses a 30s fetch timeout
+// to tolerate K8s/Cilium latency; treats I/O timeout and context deadline as retriable.
+func (c *EventsConsumer) readMessage(reader *kafka.Reader, topic string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	msg, err := c.reader.FetchMessage(ctx)
+	msg, err := reader.FetchMessage(ctx)
 	if err != nil {
-		if err != context.DeadlineExceeded && err != context.Canceled {
-			log.Printf("Failed to fetch message (retrying in 1s): %v", err)
-			time.Sleep(time.Second) // Prevent hot loop on connection errors
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return
 		}
+		// I/O timeout and other network errors: log and back off (reader will reconnect)
+		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			log.Printf("Kafka read timeout on topic %s (retrying in 2s): %v", topic, err)
+		} else {
+			log.Printf("Failed to fetch message from %s (retrying in 2s): %v", topic, err)
+		}
+		time.Sleep(2 * time.Second)
 		return
 	}
 
@@ -108,8 +143,8 @@ func (c *EventsConsumer) readMessage() {
 		return
 	}
 
-	if err := c.reader.CommitMessages(ctx, msg); err != nil {
-		log.Printf("Error committing message: %v", err)
+	if err := reader.CommitMessages(ctx, msg); err != nil {
+		log.Printf("Error committing message from %s: %v", topic, err)
 	}
 }
 
