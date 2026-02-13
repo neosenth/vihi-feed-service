@@ -181,22 +181,13 @@ func (h *FeedHandler) GetCreatorFeed(ctx context.Context, req *connect.Request[f
 	}
 	page, pageSize := extractPagination(req.Msg.Pagination)
 	offset := (page - 1) * pageSize
-	videos, total, creator, err := h.feedService.GetCreatorFeed(ctx, viewerID, creatorID, pageSize, offset)
+	videos, total, _, err := h.feedService.GetCreatorFeed(ctx, viewerID, creatorID, pageSize, offset)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
 	resp := &feedv1.GetCreatorFeedResponse{
 		Videos:     feedVideosToProto(videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
-	}
-	if creator != nil {
-		resp.Creator = &feedv1.CreatorSummary{
-			Id:          creator.ID.String(),
-			Username:    creator.Username,
-			DisplayName: creator.DisplayName,
-			AvatarUrl:   creator.AvatarURL,
-			IsVerified:  creator.IsVerified,
-		}
 	}
 	return connect.NewResponse(resp), nil
 }
@@ -475,15 +466,6 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 			result[i].FeedReason = &feedv1.FeedReason{
 				Type:        feedReasonTypeToProto(v.FeedReason.Type),
 				Description: v.FeedReason.Description,
-			}
-		}
-		if v.Creator != nil {
-			result[i].Creator = &feedv1.CreatorSummary{
-				Id:          v.Creator.ID.String(),
-				Username:    v.Creator.Username,
-				DisplayName: v.Creator.DisplayName,
-				AvatarUrl:   v.Creator.AvatarURL,
-				IsVerified:  v.Creator.IsVerified,
 			}
 		}
 		if v.Sound != nil {
