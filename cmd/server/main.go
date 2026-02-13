@@ -109,6 +109,7 @@ func main() {
 		interactionClient,
 		cfg.Interaction.Enabled,
 		videoClient,
+		feedUserClient,
 		&cfg.Feed,
 	)
 

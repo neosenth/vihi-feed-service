@@ -59,8 +59,10 @@ func (c *Client) BatchGetVideoInteractionStates(ctx context.Context, userID uuid
 			continue
 		}
 		result[id] = InteractionState{
-			IsLiked:      state.IsLiked,
-			IsBookmarked: state.IsBookmarked,
+			IsLiked:            state.IsLiked,
+			IsBookmarked:       state.IsBookmarked,
+			IsFollowingCreator: state.IsFollowingCreator,
+			IsCommented:        state.IsCommented,
 		}
 	}
 	return result, nil
@@ -68,6 +70,8 @@ func (c *Client) BatchGetVideoInteractionStates(ctx context.Context, userID uuid
 
 // InteractionState holds per-video interaction state for the current user.
 type InteractionState struct {
-	IsLiked      bool
-	IsBookmarked bool
+	IsLiked            bool
+	IsBookmarked       bool
+	IsFollowingCreator bool
+	IsCommented        bool
 }

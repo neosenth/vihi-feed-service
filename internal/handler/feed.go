@@ -458,9 +458,28 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 			IsLiked:            v.IsLiked,
 			IsBookmarked:       v.IsBookmarked,
 			IsFollowingCreator: v.IsFollowingCreator,
+			IsCommented:        v.IsCommented,
 			Hashtags:           v.Hashtags,
 			CreatedAt:          v.CreatedAt.Unix(),
 			PublishedAt:        v.PublishedAt.Unix(),
+		}
+		if v.Creator != nil {
+			result[i].Creator = &feedv1.CreatorSummary{
+				Id:          v.Creator.ID.String(),
+				Username:    v.Creator.Username,
+				DisplayName: v.Creator.DisplayName,
+				AvatarUrl:   v.Creator.AvatarURL,
+				IsVerified:  v.Creator.IsVerified,
+			}
+		}
+		if v.VideoSummary != nil {
+			result[i].VideoSummary = &feedv1.VideoSummary{
+				HlsUrl:       v.VideoSummary.HlsUrl,
+				ThumbnailUrl: v.VideoSummary.ThumbnailUrl,
+				VttUrl:       v.VideoSummary.VttUrl,
+				Caption:      v.VideoSummary.Caption,
+				PreviewUrl:   v.VideoSummary.PreviewUrl,
+			}
 		}
 		if v.FeedReason != nil {
 			result[i].FeedReason = &feedv1.FeedReason{

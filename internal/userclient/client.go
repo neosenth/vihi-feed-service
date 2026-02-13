@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
 	"git.xsenth.com/neosenth/vihi-gen-go/user/v1/userv1connect"
@@ -75,4 +77,52 @@ func (c *Client) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offs
 		total = int64(len(ids))
 	}
 	return ids, total, nil
+}
+
+// GetUsersBatch returns creator summaries for the given user IDs (for feed enrichment).
+// Uses InternalUserService.GetUsersBatch; maps PublicUser to CreatorSummary.
+func (c *Client) GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.CreatorSummary, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(userIDs))
+	seen := make(map[string]bool)
+	for _, id := range userIDs {
+		s := id.String()
+		if !seen[s] {
+			seen[s] = true
+			ids = append(ids, s)
+		}
+	}
+	if len(ids) > 100 {
+		ids = ids[:100]
+	}
+	req := connect.NewRequest(&userv1.GetUsersBatchRequest{Ids: ids})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.GetUsersBatch(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUserService GetUsersBatch: %w", err)
+	}
+	out := make(map[uuid.UUID]*models.CreatorSummary, len(resp.Msg.Users))
+	for _, u := range resp.Msg.Users {
+		if u == nil || u.Id == "" {
+			continue
+		}
+		id, err := uuid.Parse(u.Id)
+		if err != nil {
+			continue
+		}
+		displayName := strings.TrimSpace(u.FirstName + " " + u.LastName)
+		if displayName == "" {
+			displayName = u.Username
+		}
+		out[id] = &models.CreatorSummary{
+			ID:          id,
+			Username:    u.Username,
+			DisplayName: displayName,
+			AvatarURL:   u.AvatarUrl,
+			IsVerified:  false,
+		}
+	}
+	return out, nil
 }

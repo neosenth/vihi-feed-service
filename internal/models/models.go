@@ -166,6 +166,7 @@ type FeedVideo struct {
 	IsLiked            bool
 	IsBookmarked       bool
 	IsFollowingCreator bool
+	IsCommented        bool
 	Hashtags           []string
 	Sound              *SoundInfo
 	CreatedAt          time.Time
@@ -174,6 +175,17 @@ type FeedVideo struct {
 	// Owner-only: visibility (e.g. "public", "private") and video_status (e.g. "VIDEO_STATUS_PROCESSING", "VIDEO_STATUS_READY")
 	Visibility  string
 	VideoStatus string
+	// Enriched: playback URLs + caption (from BatchGetPlaybackURLs). When set, client does not need GetPlaybackURLs.
+	VideoSummary *VideoSummary
+}
+
+// VideoSummary holds playback URLs and caption for feed display.
+type VideoSummary struct {
+	HlsUrl       string
+	ThumbnailUrl string
+	VttUrl       string
+	Caption      string
+	PreviewUrl   string
 }
 
 // CreatorSummary represents compact creator info

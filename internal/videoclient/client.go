@@ -133,3 +133,24 @@ func (c *Client) SearchHashtags(ctx context.Context, query string, limit int32) 
 	}
 	return resp.Msg.Hashtags, nil
 }
+
+// BatchGetPlaybackURLs returns playback URLs and caption for the given video IDs (for feed enrichment).
+// Returns a map video_id -> VideoPlaybackInfo; only ready public videos are included.
+func (c *Client) BatchGetPlaybackURLs(ctx context.Context, videoIDs []string) (map[string]*videov1.VideoPlaybackInfo, error) {
+	if len(videoIDs) == 0 {
+		return nil, nil
+	}
+	req := connect.NewRequest(&videov1.BatchGetPlaybackURLsRequest{VideoIds: videoIDs})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.BatchGetPlaybackURLs(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalVideoService BatchGetPlaybackURLs: %w", err)
+	}
+	out := make(map[string]*videov1.VideoPlaybackInfo, len(resp.Msg.Entries))
+	for _, e := range resp.Msg.Entries {
+		if e != nil && e.VideoId != "" {
+			out[e.VideoId] = e
+		}
+	}
+	return out, nil
+}

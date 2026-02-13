@@ -13,6 +13,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
@@ -30,6 +31,7 @@ type FeedService struct {
 	interactionClient  *interactionclient.Client
 	interactionEnabled bool
 	videoClient        *videoclient.Client
+	userClient         *userclient.Client
 	config             *config.FeedSettings
 }
 
@@ -43,6 +45,7 @@ func NewFeedService(
 	interactionClient *interactionclient.Client,
 	interactionEnabled bool,
 	videoClient *videoclient.Client,
+	userClient *userclient.Client,
 	cfg *config.FeedSettings,
 ) *FeedService {
 	return &FeedService{
@@ -53,7 +56,8 @@ func NewFeedService(
 		mlClient:           mlClient,
 		interactionClient:  interactionClient,
 		interactionEnabled: interactionEnabled,
-		videoClient:       videoClient,
+		videoClient:        videoClient,
+		userClient:         userClient,
 		config:             cfg,
 	}
 }
@@ -71,7 +75,7 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichWithInteractionState(ctx, userID, out)
+		s.enrichFeedVideos(ctx, userID, out)
 		return out, int64(len(cached)), nil
 	}
 
@@ -196,7 +200,7 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	out := candidates[start:end]
-	s.enrichWithInteractionState(ctx, userID, out)
+	s.enrichFeedVideos(ctx, userID, out)
 	return out, int64(len(candidates)), nil
 }
 
@@ -213,7 +217,7 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichWithInteractionState(ctx, userID, out)
+		s.enrichFeedVideos(ctx, userID, out)
 		return out, int64(len(cached)), false, nil
 	}
 
@@ -273,7 +277,7 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 	}
 
 	out := candidates[start:end]
-	s.enrichWithInteractionState(ctx, userID, out)
+	s.enrichFeedVideos(ctx, userID, out)
 	return out, int64(len(candidates)), hasNew, nil
 }
 
@@ -301,7 +305,7 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichWithInteractionState(ctx, userID, out)
+		s.enrichFeedVideos(ctx, userID, out)
 		return out, int64(len(cached)), nil
 	}
 
@@ -351,7 +355,7 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	out := candidates[start:end]
-	s.enrichWithInteractionState(ctx, userID, out)
+	s.enrichFeedVideos(ctx, userID, out)
 	return out, total, nil
 }
 
@@ -372,7 +376,7 @@ func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, per
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichWithInteractionState(ctx, userID, out)
+		s.enrichFeedVideos(ctx, userID, out)
 		return out, int64(len(cached)), nil
 	}
 
@@ -424,7 +428,7 @@ func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, per
 	}
 
 	out := candidates[start:end]
-	s.enrichWithInteractionState(ctx, userID, out)
+	s.enrichFeedVideos(ctx, userID, out)
 	return out, total, nil
 }
 
@@ -638,11 +642,11 @@ func (s *FeedService) discoveryVideosToFeed(ctx context.Context, userID uuid.UUI
 		}
 		creatorID, _ := uuid.Parse(v.UserId)
 		fv := models.FeedVideo{
-			VideoID:      id,
-			CreatorID:    creatorID,
-			Hashtags:     v.Hashtags,
-			CreatedAt:    time.Unix(v.CreatedAt, 0),
-			PublishedAt:  time.Unix(v.PublishedAt, 0),
+			VideoID:     id,
+			CreatorID:   creatorID,
+			Hashtags:    v.Hashtags,
+			CreatedAt:   time.Unix(v.CreatedAt, 0),
+			PublishedAt: time.Unix(v.PublishedAt, 0),
 		}
 		if v.Creator != nil {
 			fv.Creator = &models.CreatorSummary{
@@ -688,11 +692,18 @@ func (s *FeedService) discoveryVideosToFeed(ctx context.Context, userID uuid.UUI
 		}
 		out = append(out, fv)
 	}
-	s.enrichWithInteractionState(ctx, userID, out)
+	s.enrichFeedVideos(ctx, userID, out)
 	return out, nil
 }
 
-// enrichWithInteractionState sets is_liked and is_bookmarked on videos using the interaction service.
+// enrichFeedVideos runs interaction state, creator, and video summary enrichment on the slice in place.
+func (s *FeedService) enrichFeedVideos(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
+	s.enrichWithInteractionState(ctx, userID, videos)
+	s.enrichWithCreator(ctx, videos)
+	s.enrichWithVideoSummary(ctx, videos)
+}
+
+// enrichWithInteractionState sets is_liked, is_bookmarked, is_following_creator, is_commented on videos using the interaction service.
 func (s *FeedService) enrichWithInteractionState(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
 	if s.interactionClient == nil || !s.interactionEnabled || len(videos) == 0 || userID == uuid.Nil {
 		return
@@ -710,6 +721,62 @@ func (s *FeedService) enrichWithInteractionState(ctx context.Context, userID uui
 		if state, ok := states[videos[i].VideoID]; ok {
 			videos[i].IsLiked = state.IsLiked
 			videos[i].IsBookmarked = state.IsBookmarked
+			videos[i].IsFollowingCreator = state.IsFollowingCreator
+			videos[i].IsCommented = state.IsCommented
+		}
+	}
+}
+
+// enrichWithCreator attaches creator summaries from the user service (when userClient is set).
+func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.FeedVideo) {
+	if s.userClient == nil || len(videos) == 0 {
+		return
+	}
+	creatorIDs := make([]uuid.UUID, 0, len(videos))
+	seen := make(map[uuid.UUID]bool)
+	for i := range videos {
+		id := videos[i].CreatorID
+		if !seen[id] {
+			seen[id] = true
+			creatorIDs = append(creatorIDs, id)
+		}
+	}
+	summaries, err := s.userClient.GetUsersBatch(ctx, creatorIDs)
+	if err != nil {
+		log.Printf("Feed: failed to get creator summaries: %v", err)
+		return
+	}
+	for i := range videos {
+		if c := summaries[videos[i].CreatorID]; c != nil {
+			videos[i].Creator = c
+		}
+	}
+}
+
+// enrichWithVideoSummary attaches playback URLs and caption from the video service (when videoClient is set).
+func (s *FeedService) enrichWithVideoSummary(ctx context.Context, videos []models.FeedVideo) {
+	if s.videoClient == nil || len(videos) == 0 {
+		return
+	}
+	videoIDs := make([]string, len(videos))
+	for i := range videos {
+		videoIDs[i] = videos[i].VideoID.String()
+	}
+	playbackMap, err := s.videoClient.BatchGetPlaybackURLs(ctx, videoIDs)
+	if err != nil {
+		log.Printf("Feed: failed to get playback URLs: %v", err)
+		return
+	}
+	for i := range videos {
+		info := playbackMap[videos[i].VideoID.String()]
+		if info != nil {
+			videos[i].VideoSummary = &models.VideoSummary{
+				HlsUrl:       info.HlsUrl,
+				ThumbnailUrl: info.ThumbnailUrl,
+				VttUrl:       info.VttUrl,
+				Caption:      info.Caption,
+				PreviewUrl:   info.PreviewUrl,
+			}
 		}
 	}
 }
