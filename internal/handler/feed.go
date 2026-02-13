@@ -472,13 +472,22 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 				IsVerified:  v.Creator.IsVerified,
 			}
 		}
+		// Flattened playback fields (FeedVideo schema v0.0.60)
 		if v.VideoSummary != nil {
-			result[i].VideoSummary = &feedv1.VideoSummary{
-				HlsUrl:       v.VideoSummary.HlsUrl,
-				ThumbnailUrl: v.VideoSummary.ThumbnailUrl,
-				VttUrl:       v.VideoSummary.VttUrl,
-				Caption:      v.VideoSummary.Caption,
-				PreviewUrl:   v.VideoSummary.PreviewUrl,
+			if v.VideoSummary.HlsUrl != "" {
+				result[i].HlsUrl = &v.VideoSummary.HlsUrl
+			}
+			if v.VideoSummary.ThumbnailUrl != "" {
+				result[i].ThumbnailUrl = &v.VideoSummary.ThumbnailUrl
+			}
+			if v.VideoSummary.VttUrl != "" {
+				result[i].VttUrl = &v.VideoSummary.VttUrl
+			}
+			if v.VideoSummary.Caption != "" {
+				result[i].Caption = &v.VideoSummary.Caption
+			}
+			if v.VideoSummary.PreviewUrl != "" {
+				result[i].PreviewUrl = &v.VideoSummary.PreviewUrl
 			}
 		}
 		if v.FeedReason != nil {
