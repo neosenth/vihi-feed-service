@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"math"
+	"strings"
 	"time"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
@@ -779,6 +780,56 @@ func (s *FeedService) enrichWithVideoSummary(ctx context.Context, videos []model
 			}
 		}
 	}
+}
+
+// SharePreviewOutput is the aggregated share-preview payload for web/social (used by share-link-service).
+type SharePreviewOutput struct {
+	ThumbnailURL     string
+	Caption          string
+	CreatorName      string
+	CreatorAvatarURL string
+	AppDeepLink      string
+	LikeCount        int64
+	CommentCount     int64
+	ShareCount       int64
+}
+
+// GetSharePreview aggregates share-preview data for a video using existing APIs only:
+// BatchGetPlaybackURLs (thumbnail, caption), GetVideoScore (counts, creator_id), GetUsersBatch (creator name, avatar).
+// Returns errutil.ErrNotFound if the video is not public/ready (no BatchGetPlaybackURLs entry).
+func (s *FeedService) GetSharePreview(ctx context.Context, videoID uuid.UUID) (*SharePreviewOutput, error) {
+	if s.videoClient == nil {
+		return nil, errutil.ErrUnavailable
+	}
+	playbackMap, err := s.videoClient.BatchGetPlaybackURLs(ctx, []string{videoID.String()})
+	if err != nil {
+		return nil, err
+	}
+	info := playbackMap[videoID.String()]
+	if info == nil {
+		return nil, errutil.ErrNotFound
+	}
+	out := &SharePreviewOutput{
+		ThumbnailURL: info.ThumbnailUrl,
+		Caption:      info.Caption,
+	}
+	base := strings.TrimSuffix(s.config.ShareLinkBaseURL, "/")
+	out.AppDeepLink = base + "/v/" + videoID.String()
+
+	score, _ := s.videoScoreRepo.GetVideoScore(ctx, videoID)
+	if score != nil {
+		out.LikeCount = score.LikeCount
+		out.CommentCount = score.CommentCount
+		out.ShareCount = score.ShareCount
+		if score.CreatorID != uuid.Nil && s.userClient != nil {
+			summaries, _ := s.userClient.GetUsersBatch(ctx, []uuid.UUID{score.CreatorID})
+			if c := summaries[score.CreatorID]; c != nil {
+				out.CreatorName = c.Username
+				out.CreatorAvatarURL = c.AvatarURL
+			}
+		}
+	}
+	return out, nil
 }
 
 // Helper methods

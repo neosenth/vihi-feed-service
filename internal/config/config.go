@@ -120,6 +120,9 @@ type FeedSettings struct {
 	EngagementWeight float64
 	RecencyWeight    float64
 	AffinityWeight   float64
+
+	// Share preview (for InternalFeedService.GetSharePreview)
+	ShareLinkBaseURL string // e.g. https://vihi.neosenth.com for app_deep_link
 }
 
 // Load loads configuration from environment variables
@@ -190,6 +193,8 @@ func Load() (*Config, error) {
 			EngagementWeight: getEnvAsFloatOrDefault("FEED_ENGAGEMENT_WEIGHT", 0.25),
 			RecencyWeight:    getEnvAsFloatOrDefault("FEED_RECENCY_WEIGHT", 0.25),
 			AffinityWeight:   getEnvAsFloatOrDefault("FEED_AFFINITY_WEIGHT", 0.25),
+
+			ShareLinkBaseURL: getEnvOrDefault("SHARE_LINK_BASE_URL", "https://vihi.neosenth.com"),
 		},
 		Interaction: InteractionConfig{
 			ServiceURL: getEnvOrDefault("INTERACTION_SERVICE_URL", "http://localhost:8083"),
