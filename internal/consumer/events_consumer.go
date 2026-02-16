@@ -58,7 +58,7 @@ func NewEventsConsumer(
 			StartOffset: kafka.LastOffset,
 			Dialer:      dialer,
 
-			MaxWait:           500 * time.Millisecond,
+			MaxWait:          500 * time.Millisecond,
 			ReadBatchTimeout: 10 * time.Second,
 
 			SessionTimeout:    30 * time.Second,

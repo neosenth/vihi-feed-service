@@ -42,13 +42,13 @@ func (h *InternalFeedServiceHandler) GetSharePreview(ctx context.Context, req *c
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetSharePreviewResponse{
-		ThumbnailUrl:      out.ThumbnailURL,
-		Caption:           out.Caption,
-		CreatorName:       out.CreatorName,
-		CreatorAvatarUrl:  out.CreatorAvatarURL,
-		AppDeepLink:       out.AppDeepLink,
-		LikeCount:         out.LikeCount,
-		CommentCount:      out.CommentCount,
-		ShareCount:        out.ShareCount,
+		ThumbnailUrl:     out.ThumbnailURL,
+		Caption:          out.Caption,
+		CreatorName:      out.CreatorName,
+		CreatorAvatarUrl: out.CreatorAvatarURL,
+		AppDeepLink:      out.AppDeepLink,
+		LikeCount:        out.LikeCount,
+		CommentCount:     out.CommentCount,
+		ShareCount:       out.ShareCount,
 	}), nil
 }
