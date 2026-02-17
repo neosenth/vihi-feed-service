@@ -17,6 +17,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/jobclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
@@ -99,6 +100,13 @@ func main() {
 		log.Println("User service (InternalUserService) enabled for following feed")
 	}
 
+	// Initialize job client for feed job summary (InternalJobService.BatchGetJobsByVideoIds)
+	var jobClient *jobclient.Client
+	if cfg.Job.ServiceURL != "" {
+		jobClient = jobclient.NewClient(cfg.Job.ServiceURL, cfg.Job.Timeout)
+		log.Println("Job service (InternalJobService) enabled for feed job enrichment")
+	}
+
 	// Initialize service
 	feedService := service.NewFeedService(
 		feedRepo,
@@ -110,6 +118,7 @@ func main() {
 		cfg.Interaction.Enabled,
 		videoClient,
 		feedUserClient,
+		jobClient,
 		&cfg.Feed,
 	)
 

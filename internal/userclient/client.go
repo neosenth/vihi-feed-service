@@ -121,7 +121,7 @@ func (c *Client) GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uu
 			Username:    u.Username,
 			DisplayName: displayName,
 			AvatarURL:   u.AvatarUrl,
-			IsVerified:  false,
+			IsVerified:  u.Verified,
 		}
 	}
 	return out, nil

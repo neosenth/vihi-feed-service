@@ -177,6 +177,26 @@ type FeedVideo struct {
 	VideoStatus string
 	// Enriched: playback URLs + caption (from BatchGetPlaybackURLs). When set, client does not need GetPlaybackURLs.
 	VideoSummary *VideoSummary
+
+	// Job video: set when InternalJobService.BatchGetJobsByVideoIds returns a job for this video.
+	IsJob      bool
+	JobSummary *JobSummary
+}
+
+// JobSummary is the feed view of a job (from job-service); used when FeedVideo is a job video.
+type JobSummary struct {
+	JobID        string
+	Title        string
+	Tags         []string
+	BudgetMin    int64
+	BudgetMax    int64
+	Currency     string
+	JobStatus    string
+	BidCount     int32
+	JobType      string
+	LocationName string
+	Deadline     int64
+	Urgency      string
 }
 
 // VideoSummary holds playback URLs and caption for feed display.

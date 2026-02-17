@@ -11,6 +11,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/jobclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
@@ -18,6 +19,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	jobv1 "git.xsenth.com/neosenth/vihi-gen-go/job/v1"
 	videov1 "git.xsenth.com/neosenth/vihi-gen-go/video/v1"
 	"github.com/google/uuid"
 )
@@ -33,6 +35,7 @@ type FeedService struct {
 	interactionEnabled bool
 	videoClient        *videoclient.Client
 	userClient         *userclient.Client
+	jobClient          *jobclient.Client
 	config             *config.FeedSettings
 }
 
@@ -47,6 +50,7 @@ func NewFeedService(
 	interactionEnabled bool,
 	videoClient *videoclient.Client,
 	userClient *userclient.Client,
+	jobClient *jobclient.Client,
 	cfg *config.FeedSettings,
 ) *FeedService {
 	return &FeedService{
@@ -59,6 +63,7 @@ func NewFeedService(
 		interactionEnabled: interactionEnabled,
 		videoClient:        videoClient,
 		userClient:         userClient,
+		jobClient:          jobClient,
 		config:             cfg,
 	}
 }
@@ -697,11 +702,12 @@ func (s *FeedService) discoveryVideosToFeed(ctx context.Context, userID uuid.UUI
 	return out, nil
 }
 
-// enrichFeedVideos runs interaction state, creator, and video summary enrichment on the slice in place.
+// enrichFeedVideos runs interaction state, creator, video summary, and job summary enrichment on the slice in place.
 func (s *FeedService) enrichFeedVideos(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
 	s.enrichWithInteractionState(ctx, userID, videos)
 	s.enrichWithCreator(ctx, videos)
 	s.enrichWithVideoSummary(ctx, videos)
+	s.enrichWithJobSummary(ctx, videos)
 }
 
 // enrichWithInteractionState sets is_liked, is_bookmarked, is_following_creator, is_commented on videos using the interaction service.
@@ -780,6 +786,57 @@ func (s *FeedService) enrichWithVideoSummary(ctx context.Context, videos []model
 			}
 		}
 	}
+}
+
+// enrichWithJobSummary sets is_job and job summary for videos that have an associated job (InternalJobService.BatchGetJobsByVideoIds).
+func (s *FeedService) enrichWithJobSummary(ctx context.Context, videos []models.FeedVideo) {
+	if s.jobClient == nil || len(videos) == 0 {
+		return
+	}
+	videoIDs := make([]string, len(videos))
+	for i := range videos {
+		videoIDs[i] = videos[i].VideoID.String()
+	}
+	jobs, err := s.jobClient.BatchGetJobsByVideoIds(ctx, videoIDs)
+	if err != nil {
+		log.Printf("Feed: failed to get job summaries: %v", err)
+		return
+	}
+	for i := range videos {
+		vid := videos[i].VideoID.String()
+		if job := jobs[vid]; job != nil {
+			videos[i].IsJob = true
+			videos[i].JobSummary = jobProtoToSummary(job)
+		}
+	}
+}
+
+// jobProtoToSummary converts a job proto to feed model JobSummary.
+func jobProtoToSummary(job *jobv1.Job) *models.JobSummary {
+	if job == nil {
+		return nil
+	}
+	s := &models.JobSummary{
+		JobID:        job.Id,
+		Title:        job.Title,
+		Tags:         job.Tags,
+		BudgetMin:    job.BudgetMin,
+		BudgetMax:    job.BudgetMax,
+		Currency:     job.Currency,
+		BidCount:     job.TotalBidCount,
+		LocationName: job.LocationName,
+		Deadline:     job.Deadline,
+	}
+	if job.Status != jobv1.JobStatus_JOB_STATUS_UNSPECIFIED {
+		s.JobStatus = job.Status.String()
+	}
+	if job.JobType != jobv1.JobType_JOB_TYPE_UNSPECIFIED {
+		s.JobType = job.JobType.String()
+	}
+	if job.Urgency != jobv1.JobUrgency_JOB_URGENCY_UNSPECIFIED {
+		s.Urgency = job.Urgency.String()
+	}
+	return s
 }
 
 // SharePreviewOutput is the aggregated share-preview payload for web/social (used by share-link-service).

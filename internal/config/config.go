@@ -19,6 +19,7 @@ type Config struct {
 	Interaction InteractionConfig
 	Video       VideoServiceConfig
 	User        UserServiceConfig
+	Job         JobServiceConfig
 }
 
 // UserServiceConfig holds InternalUserService connection (for GetFollowing - following feed).
@@ -35,6 +36,12 @@ type InteractionConfig struct {
 
 // VideoServiceConfig holds InternalVideoService connection (for discovery: GetVideosByHashtag, etc.).
 type VideoServiceConfig struct {
+	ServiceURL string
+	Timeout    time.Duration
+}
+
+// JobServiceConfig holds InternalJobService connection (for BatchGetJobsByVideoIds / job summary in feed).
+type JobServiceConfig struct {
 	ServiceURL string
 	Timeout    time.Duration
 }
@@ -207,6 +214,10 @@ func Load() (*Config, error) {
 		User: UserServiceConfig{
 			ServiceURL: getEnvOrDefault("USER_SERVICE_URL", "http://localhost:8001"),
 			Timeout:    getEnvAsDurationOrDefault("USER_SERVICE_TIMEOUT", 10*time.Second),
+		},
+		Job: JobServiceConfig{
+			ServiceURL: getEnvOrDefault("JOB_SERVICE_URL", "http://localhost:8011"),
+			Timeout:    getEnvAsDurationOrDefault("JOB_SERVICE_TIMEOUT", 10*time.Second),
 		},
 	}
 

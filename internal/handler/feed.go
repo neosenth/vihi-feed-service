@@ -511,8 +511,34 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 		if v.VideoStatus != "" {
 			result[i].VideoStatus = &v.VideoStatus
 		}
+		if v.IsJob {
+			result[i].IsJob = &v.IsJob
+		}
+		if v.JobSummary != nil {
+			result[i].Job = jobSummaryToProto(v.JobSummary)
+		}
 	}
 	return result
+}
+
+func jobSummaryToProto(j *models.JobSummary) *feedv1.JobSummary {
+	if j == nil {
+		return nil
+	}
+	return &feedv1.JobSummary{
+		JobId:        j.JobID,
+		Title:        j.Title,
+		Tags:         j.Tags,
+		BudgetMin:    j.BudgetMin,
+		BudgetMax:    j.BudgetMax,
+		Currency:     j.Currency,
+		JobStatus:    j.JobStatus,
+		BidCount:     j.BidCount,
+		JobType:      j.JobType,
+		LocationName: j.LocationName,
+		Deadline:     j.Deadline,
+		Urgency:      j.Urgency,
+	}
 }
 
 func extractPagination(p *commonv1.PaginationRequest) (int, int) {
