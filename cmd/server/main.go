@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,6 +43,10 @@ func main() {
 	}
 
 	log.Printf("Environment: %s", cfg.Service.Environment)
+	if strings.Contains(cfg.Job.ServiceURL, "localhost") ||
+		strings.Contains(cfg.Job.ServiceURL, "127.0.0.1") {
+		log.Printf("WARNING: JOB_SERVICE_URL points to loopback (%s); job enrichment may fail in containerized deploys", cfg.Job.ServiceURL)
+	}
 
 	// Connect to PostgreSQL
 	db, err := connectDB(cfg.Database)

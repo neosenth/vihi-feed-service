@@ -511,9 +511,7 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 		if v.VideoStatus != "" {
 			result[i].VideoStatus = &v.VideoStatus
 		}
-		if v.IsJob {
-			result[i].IsJob = &v.IsJob
-		}
+		result[i].IsJob = &v.IsJob
 		if v.JobSummary != nil {
 			result[i].Job = jobSummaryToProto(v.JobSummary)
 		}
