@@ -92,9 +92,10 @@ type RedisConfig struct {
 
 // KafkaConfig holds Kafka settings
 type KafkaConfig struct {
-	Brokers       []string
-	ConsumerGroup string
-	TopicEvents   string
+	Brokers             []string
+	ConsumerGroup       string
+	TopicEvents         string
+	TopicVideoLifecycle string
 }
 
 // FeedMLConfig holds ML service connection settings
@@ -134,6 +135,12 @@ type FeedSettings struct {
 
 	// Share preview (for InternalFeedService.GetSharePreview)
 	ShareLinkBaseURL string // e.g. https://vihi.neosenth.com for app_deep_link
+
+	// Projection reconciliation (video_scores <- interaction source-of-truth).
+	ProjectionBackfillEnabled   bool
+	ProjectionBackfillInterval  time.Duration
+	ProjectionBackfillBatchSize int
+	ProjectionFallbackQueueMax  int
 }
 
 // Load loads configuration from environment variables
@@ -177,9 +184,10 @@ func Load() (*Config, error) {
 			KeyPrefix:        getEnvOrDefault("REDIS_KEY_PREFIX", ""),
 		},
 		Kafka: KafkaConfig{
-			Brokers:       getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			ConsumerGroup: getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service-group"),
-			TopicEvents:   getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
+			Brokers:             getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
+			ConsumerGroup:       getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service-group"),
+			TopicEvents:         getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
+			TopicVideoLifecycle: getEnvOrDefault("KAFKA_TOPIC_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
 		},
 		FeedML: FeedMLConfig{
 			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),
@@ -208,7 +216,11 @@ func Load() (*Config, error) {
 			RecencyWeight:    getEnvAsFloatOrDefault("FEED_RECENCY_WEIGHT", 0.25),
 			AffinityWeight:   getEnvAsFloatOrDefault("FEED_AFFINITY_WEIGHT", 0.25),
 
-			ShareLinkBaseURL: getEnvOrDefault("SHARE_LINK_BASE_URL", "https://vihi.neosenth.com"),
+			ShareLinkBaseURL:            getEnvOrDefault("SHARE_LINK_BASE_URL", "https://vihi.neosenth.com"),
+			ProjectionBackfillEnabled:   getEnvAsBoolOrDefault("FEED_PROJECTION_BACKFILL_ENABLED", true),
+			ProjectionBackfillInterval:  getEnvAsDurationOrDefault("FEED_PROJECTION_BACKFILL_INTERVAL", 10*time.Minute),
+			ProjectionBackfillBatchSize: getEnvAsIntOrDefault("FEED_PROJECTION_BACKFILL_BATCH_SIZE", 200),
+			ProjectionFallbackQueueMax:  getEnvAsIntOrDefault("FEED_PROJECTION_FALLBACK_QUEUE_MAX", 5000),
 		},
 		Interaction: InteractionConfig{
 			ServiceURL: getEnvOrDefault("INTERACTION_SERVICE_URL", "http://localhost:8083"),
@@ -266,8 +278,14 @@ func (c *Config) Validate() error {
 	if c.Kafka.TopicEvents == "" {
 		return fmt.Errorf("KAFKA_TOPIC_EVENTS is required")
 	}
+	if c.Kafka.TopicVideoLifecycle == "" {
+		return fmt.Errorf("KAFKA_TOPIC_VIDEO_LIFECYCLE is required")
+	}
 	if c.Kafka.ConsumerGroup == "" {
 		return fmt.Errorf("KAFKA_CONSUMER_GROUP is required")
+	}
+	if c.Feed.ProjectionFallbackQueueMax < 100 {
+		return fmt.Errorf("FEED_PROJECTION_FALLBACK_QUEUE_MAX must be >= 100")
 	}
 	if err := mustBeValidURL("VIDEO_SERVICE_URL", c.Video.ServiceURL); err != nil {
 		return err

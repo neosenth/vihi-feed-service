@@ -62,14 +62,24 @@ func AuthInterceptor(_ *config.Config) connect.UnaryInterceptorFunc {
 				return next(ctx, req)
 			}
 
-			// All other endpoints require user authentication via gateway
-			// Extract user_id from headers (set by gateway after JWT validation)
+			// External FeedService endpoints are always user-authenticated.
 			userID := req.Header().Get(HeaderUserID)
-			if userID != "" {
-				if uid, err := uuid.Parse(userID); err == nil {
-					ctx = context.WithValue(ctx, userIDKey, uid)
-				}
+			authenticated := req.Header().Get(HeaderAuthenticated)
+
+			if userID == "" {
+				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing user identity"))
 			}
+
+			uid, err := uuid.Parse(userID)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid user identity"))
+			}
+
+			if !strings.EqualFold(authenticated, "true") {
+				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+			}
+
+			ctx = context.WithValue(ctx, userIDKey, uid)
 			return next(ctx, req)
 		}
 	}

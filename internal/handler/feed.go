@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log"
+	"strings"
 
 	"connectrpc.com/connect"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
@@ -169,28 +171,17 @@ func (h *FeedHandler) GetTrendingFeed(ctx context.Context, req *connect.Request[
 
 // GetCategoryFeed returns videos by category
 func (h *FeedHandler) GetCategoryFeed(ctx context.Context, req *connect.Request[feedv1.GetCategoryFeedRequest]) (*connect.Response[feedv1.GetCategoryFeedResponse], error) {
-	// TODO: Implement category feed
-	return connect.NewResponse(&feedv1.GetCategoryFeedResponse{
-		Videos:              []*feedv1.FeedVideo{},
-		CategoryDisplayName: req.Msg.Category,
-	}), nil
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("GetCategoryFeed is not implemented"))
 }
 
 // GetSoundFeed returns videos using a specific sound
 func (h *FeedHandler) GetSoundFeed(ctx context.Context, req *connect.Request[feedv1.GetSoundFeedRequest]) (*connect.Response[feedv1.GetSoundFeedResponse], error) {
-	// TODO: Implement sound feed
-	return connect.NewResponse(&feedv1.GetSoundFeedResponse{
-		Videos: []*feedv1.FeedVideo{},
-	}), nil
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("GetSoundFeed is not implemented"))
 }
 
 // GetHashtagFeed returns videos with a specific hashtag
 func (h *FeedHandler) GetHashtagFeed(ctx context.Context, req *connect.Request[feedv1.GetHashtagFeedRequest]) (*connect.Response[feedv1.GetHashtagFeedResponse], error) {
-	// TODO: Implement hashtag feed
-	return connect.NewResponse(&feedv1.GetHashtagFeedResponse{
-		Hashtag: req.Msg.Hashtag,
-		Videos:  []*feedv1.FeedVideo{},
-	}), nil
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("GetHashtagFeed is not implemented"))
 }
 
 // GetCreatorFeed returns videos from a specific creator (FeedVideo with engagement + interaction state).
@@ -219,11 +210,7 @@ func (h *FeedHandler) GetVideosByHashtag(ctx context.Context, req *connect.Reque
 	page, pageSize := extractPagination(req.Msg.Pagination)
 	hashtag := req.Msg.Hashtag
 	if hashtag == "" {
-		return connect.NewResponse(&feedv1.GetVideosByHashtagResponse{
-			Videos:     []*feedv1.FeedVideo{},
-			TotalCount: 0,
-			Pagination: createPaginationResponse(page, pageSize, 0),
-		}), nil
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
 	}
 	offset := (page - 1) * pageSize
 	videos, total, err := h.feedService.GetVideosByHashtag(ctx, userID, hashtag, pageSize, offset)
@@ -240,6 +227,9 @@ func (h *FeedHandler) GetVideosByHashtag(ctx context.Context, req *connect.Reque
 // GetVideosByLocation returns videos near the given location.
 func (h *FeedHandler) GetVideosByLocation(ctx context.Context, req *connect.Request[feedv1.GetVideosByLocationRequest]) (*connect.Response[feedv1.GetVideosByLocationResponse], error) {
 	userID, _ := middleware.GetUserID(ctx)
+	if req.Msg.Latitude < -90 || req.Msg.Latitude > 90 || req.Msg.Longitude < -180 || req.Msg.Longitude > 180 {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidLocation)
+	}
 	page, pageSize := extractPagination(req.Msg.Pagination)
 	radiusKm := req.Msg.RadiusKm
 	if radiusKm <= 0 {
@@ -260,6 +250,9 @@ func (h *FeedHandler) GetVideosByLocation(ctx context.Context, req *connect.Requ
 // SearchVideos returns videos matching the query.
 func (h *FeedHandler) SearchVideos(ctx context.Context, req *connect.Request[feedv1.SearchVideosRequest]) (*connect.Response[feedv1.SearchVideosResponse], error) {
 	userID, _ := middleware.GetUserID(ctx)
+	if strings.TrimSpace(req.Msg.Query) == "" {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
 	page, pageSize := extractPagination(req.Msg.Pagination)
 	offset := (page - 1) * pageSize
 	videos, total, err := h.feedService.SearchVideos(ctx, userID, req.Msg.Query, pageSize, offset)
@@ -324,16 +317,12 @@ func (h *FeedHandler) UpdateLocation(ctx context.Context, req *connect.Request[f
 
 // SetContentPreferences sets user's content preferences
 func (h *FeedHandler) SetContentPreferences(ctx context.Context, req *connect.Request[feedv1.SetContentPreferencesRequest]) (*connect.Response[feedv1.SetContentPreferencesResponse], error) {
-	// TODO: Implement
-	return connect.NewResponse(&feedv1.SetContentPreferencesResponse{
-		Success: true,
-	}), nil
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("SetContentPreferences is not implemented"))
 }
 
 // GetContentPreferences returns user's content preferences
 func (h *FeedHandler) GetContentPreferences(ctx context.Context, req *connect.Request[feedv1.GetContentPreferencesRequest]) (*connect.Response[feedv1.GetContentPreferencesResponse], error) {
-	// TODO: Implement
-	return connect.NewResponse(&feedv1.GetContentPreferencesResponse{}), nil
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("GetContentPreferences is not implemented"))
 }
 
 // MarkVideoSeen marks a video as seen
@@ -345,6 +334,9 @@ func (h *FeedHandler) MarkVideoSeen(ctx context.Context, req *connect.Request[fe
 
 	videoID, err := uuid.Parse(req.Msg.VideoId)
 	if err != nil {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	if req.Msg.WatchTimeMs < 0 || req.Msg.WatchPercentage < 0 || req.Msg.WatchPercentage > 1 {
 		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
 	}
 
@@ -366,7 +358,10 @@ func (h *FeedHandler) BatchMarkVideosSeen(ctx context.Context, req *connect.Requ
 	for _, v := range req.Msg.Videos {
 		videoID, err := uuid.Parse(v.VideoId)
 		if err != nil {
-			continue
+			return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+		}
+		if v.WatchTimeMs < 0 || v.WatchPercentage < 0 || v.WatchPercentage > 1 {
+			return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
 		}
 		videos = append(videos, models.SeenVideo{
 			UserID:          userID,
@@ -393,6 +388,9 @@ func (h *FeedHandler) HideVideo(ctx context.Context, req *connect.Request[feedv1
 		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
 	}
 
+	if _, err := uuid.Parse(req.Msg.VideoId); err != nil {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
 	if err := h.feedService.HideVideo(ctx, userID, req.Msg.VideoId, req.Msg.Reason); err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -408,7 +406,16 @@ func (h *FeedHandler) NotInterested(ctx context.Context, req *connect.Request[fe
 	}
 
 	contentType := contentTypeToString(req.Msg.ContentType)
-	if err := h.feedService.NotInterested(ctx, userID, contentType, req.Msg.ContentId, req.Msg.Reason); err != nil {
+	contentID := strings.TrimSpace(req.Msg.ContentId)
+	if contentID == "" {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	if contentType == models.ContentTypeVideo || contentType == models.ContentTypeCreator {
+		if _, err := uuid.Parse(contentID); err != nil {
+			return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+		}
+	}
+	if err := h.feedService.NotInterested(ctx, userID, contentType, contentID, req.Msg.Reason); err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
 

@@ -16,7 +16,8 @@ const targetUserIDHeader = "X-Target-User-ID"
 
 // Client calls the internal interaction service (e.g. BatchGetVideoInteractionStates).
 type Client struct {
-	client interactionv1connect.InternalInteractionServiceClient
+	internalClient interactionv1connect.InternalInteractionServiceClient
+	publicClient   interactionv1connect.InteractionServiceClient
 }
 
 // NewClient creates a client that calls the interaction service at baseURL.
@@ -25,8 +26,12 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	client := interactionv1connect.NewInternalInteractionServiceClient(httpClient, baseURL)
-	return &Client{client: client}
+	internalClient := interactionv1connect.NewInternalInteractionServiceClient(httpClient, baseURL)
+	publicClient := interactionv1connect.NewInteractionServiceClient(httpClient, baseURL)
+	return &Client{
+		internalClient: internalClient,
+		publicClient:   publicClient,
+	}
 }
 
 // BatchGetVideoInteractionStates returns is_liked and is_bookmarked per video for the given user.
@@ -47,7 +52,7 @@ func (c *Client) BatchGetVideoInteractionStates(ctx context.Context, userID uuid
 	req.Header().Set(serviceNameHeader, "feed-service")
 	req.Header().Set(targetUserIDHeader, userID.String())
 
-	resp, err := c.client.BatchGetVideoInteractionStates(ctx, req)
+	resp, err := c.internalClient.BatchGetVideoInteractionStates(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -74,4 +79,31 @@ type InteractionState struct {
 	IsBookmarked       bool
 	IsFollowingCreator bool
 	IsCommented        bool
+}
+
+// EngagementStats represents aggregate per-video counters from interaction service.
+type EngagementStats struct {
+	ViewCount     int64
+	LikeCount     int64
+	CommentCount  int64
+	ShareCount    int64
+	BookmarkCount int64
+}
+
+// GetVideoEngagementStats fetches aggregate counters for a video from interaction source-of-truth.
+func (c *Client) GetVideoEngagementStats(ctx context.Context, videoID uuid.UUID) (*EngagementStats, error) {
+	req := connect.NewRequest(&interactionv1.GetVideoEngagementStatsRequest{
+		VideoId: videoID.String(),
+	})
+	resp, err := c.publicClient.GetVideoEngagementStats(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &EngagementStats{
+		ViewCount:     resp.Msg.GetViewCount(),
+		LikeCount:     resp.Msg.GetLikeCount(),
+		CommentCount:  resp.Msg.GetCommentCount(),
+		ShareCount:    resp.Msg.GetShareCount(),
+		BookmarkCount: resp.Msg.GetBookmarkCount(),
+	}, nil
 }

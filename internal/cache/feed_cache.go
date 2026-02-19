@@ -47,9 +47,17 @@ func (c *FeedCache) formatKey(key string) string {
 
 // Feed cache methods
 
+func (c *FeedCache) feedKey(userID uuid.UUID, feedType, variant string) string {
+	base := fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String())
+	if variant != "" {
+		base = fmt.Sprintf("%s:%s", base, variant)
+	}
+	return c.formatKey(base)
+}
+
 // GetFeed retrieves cached feed
-func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType string) ([]models.FeedVideo, error) {
-	key := c.formatKey(fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String()))
+func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType, variant string) ([]models.FeedVideo, error) {
+	key := c.feedKey(userID, feedType, variant)
 
 	data, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {
@@ -67,8 +75,8 @@ func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType stri
 }
 
 // SetFeed caches a feed
-func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType string, videos []models.FeedVideo, ttl time.Duration) error {
-	key := c.formatKey(fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String()))
+func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType, variant string, videos []models.FeedVideo, ttl time.Duration) error {
+	key := c.feedKey(userID, feedType, variant)
 
 	data, err := json.Marshal(videos)
 	if err != nil {
@@ -79,24 +87,39 @@ func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType stri
 }
 
 // InvalidateFeed removes cached feed
-func (c *FeedCache) InvalidateFeed(ctx context.Context, userID uuid.UUID, feedType string) error {
-	key := c.formatKey(fmt.Sprintf("%s%s:%s", keyPrefixFeed, feedType, userID.String()))
-	return c.client.Del(ctx, key).Err()
+func (c *FeedCache) InvalidateFeed(ctx context.Context, userID uuid.UUID, feedType, variant string) error {
+	if variant != "" {
+		key := c.feedKey(userID, feedType, variant)
+		return c.client.Del(ctx, key).Err()
+	}
+	pattern := c.formatKey(fmt.Sprintf("%s%s:%s:*", keyPrefixFeed, feedType, userID.String()))
+	return c.scanDelete(ctx, pattern)
+}
+
+func (c *FeedCache) scanDelete(ctx context.Context, pattern string) error {
+	var cursor uint64
+	for {
+		keys, next, err := c.client.Scan(ctx, cursor, pattern, 500).Result()
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if err := c.client.Del(ctx, keys...).Err(); err != nil {
+				return err
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return nil
 }
 
 // InvalidateAllFeeds removes all cached feeds for a user
 func (c *FeedCache) InvalidateAllFeeds(ctx context.Context, userID uuid.UUID) error {
-	// Note: Keys(pattern) scanning with prefix requires careful pattern construction
-	// pattern should be prefix + existing_pattern
-	pattern := c.formatKey(fmt.Sprintf("%s*:%s", keyPrefixFeed, userID.String()))
-	keys, err := c.client.Keys(ctx, pattern).Result()
-	if err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	return c.client.Del(ctx, keys...).Err()
+	pattern := c.formatKey(fmt.Sprintf("%s*:%s:*", keyPrefixFeed, userID.String()))
+	return c.scanDelete(ctx, pattern)
 }
 
 // Trending cache methods
@@ -138,6 +161,18 @@ func (c *FeedCache) SetTrending(ctx context.Context, period, region string, vide
 	}
 
 	return c.client.Set(ctx, key, data, ttl).Err()
+}
+
+// InvalidateTrending removes cached trending feeds. Empty args invalidate all trending caches.
+func (c *FeedCache) InvalidateTrending(ctx context.Context, period, region string) error {
+	if period != "" {
+		suffix := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
+		if region == "" {
+			suffix = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
+		}
+		return c.client.Del(ctx, c.formatKey(suffix)).Err()
+	}
+	return c.scanDelete(ctx, c.formatKey(fmt.Sprintf("%s*", keyPrefixTrending)))
 }
 
 // User location cache methods

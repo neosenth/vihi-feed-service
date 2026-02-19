@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 
 	"connectrpc.com/connect"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
@@ -28,8 +29,7 @@ var _ feedv1connect.InternalFeedServiceHandler = (*InternalFeedServiceHandler)(n
 
 // GetFeedStats returns feed engagement stats
 func (h *InternalFeedServiceHandler) GetFeedStats(ctx context.Context, req *connect.Request[feedv1.GetFeedStatsRequest]) (*connect.Response[feedv1.GetFeedStatsResponse], error) {
-	// TODO: Implement for admin/debugging - currently placeholder as in original code
-	return connect.NewResponse(&feedv1.GetFeedStatsResponse{}), nil
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("GetFeedStats is not implemented"))
 }
 
 // GetFeedVideoByVideoId returns one canonical FeedVideo payload by video_id for internal consumers.

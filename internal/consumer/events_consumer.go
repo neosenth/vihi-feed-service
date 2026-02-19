@@ -37,8 +37,7 @@ type EventsConsumer struct {
 	stopped        bool
 }
 
-// NewEventsConsumer creates a new events consumer with one reader per topic,
-// aligned with media-service: single Topic, StartOffset LastOffset, Cilium-friendly dialer and timeouts.
+// NewEventsConsumer creates a new events consumer with one reader per topic.
 func NewEventsConsumer(
 	cfg *config.KafkaConfig,
 	videoScoreRepo *repository.VideoScoreRepository,
@@ -52,7 +51,7 @@ func NewEventsConsumer(
 		DualStack: true,
 	}
 
-	topics := []string{cfg.TopicEvents}
+	topics := []string{cfg.TopicEvents, cfg.TopicVideoLifecycle}
 	c := &EventsConsumer{
 		readers:        make([]topicReader, 0, len(topics)),
 		videoScoreRepo: videoScoreRepo,
@@ -161,6 +160,7 @@ func (c *EventsConsumer) readMessage(reader *kafka.Reader, topic string) (should
 
 	if err := c.handleCloudEvent(ctx, msg); err != nil {
 		log.Printf("Error handling cloud event from topic %s: %v", msg.Topic, err)
+		time.Sleep(500 * time.Millisecond)
 		return false
 	}
 
@@ -175,7 +175,7 @@ func (c *EventsConsumer) newReader(topic string) *kafka.Reader {
 		Brokers:     c.cfg.Brokers,
 		GroupID:     c.cfg.ConsumerGroup,
 		Topic:       topic,
-		StartOffset: kafka.LastOffset,
+		StartOffset: kafka.FirstOffset,
 		Dialer:      c.dialer,
 
 		MaxWait:          500 * time.Millisecond,
@@ -254,8 +254,10 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, msg kafka.Message
 		return c.handleViewEvent(ctx, ce.Data)
 	case models.EventTypeCommentCreated, models.EventTypeCommentDeleted:
 		return c.handleCommentEvent(ctx, ce.Type, ce.Data)
-	case models.EventTypeShareCreated:
-		return c.handleShareEvent(ctx, ce.Data)
+	case models.EventTypeShareCreated, models.EventTypeShareDeleted:
+		return c.handleShareEvent(ctx, ce.Type, ce.Data)
+	case models.EventTypeBookmarkCreated, models.EventTypeBookmarkDeleted:
+		return c.handleBookmarkEvent(ctx, ce.Type, ce.Data)
 	case models.EventTypeVideoCreated:
 		return c.handleVideoCreatedEvent(ctx, ce.Data)
 	default:
@@ -325,7 +327,7 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType strin
 	return c.videoScoreRepo.IncrementCommentCount(ctx, videoID, delta)
 }
 
-func (c *EventsConsumer) handleShareEvent(ctx context.Context, data json.RawMessage) error {
+func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
 		VideoID string `json:"video_id"`
 	}
@@ -338,7 +340,29 @@ func (c *EventsConsumer) handleShareEvent(ctx context.Context, data json.RawMess
 		return err
 	}
 
-	return c.videoScoreRepo.IncrementShareCount(ctx, videoID)
+	delta := 1
+	if eventType == models.EventTypeShareDeleted {
+		delta = -1
+	}
+	return c.videoScoreRepo.IncrementShareCount(ctx, videoID, delta)
+}
+
+func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventType string, data json.RawMessage) error {
+	var event struct {
+		VideoID string `json:"video_id"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		return err
+	}
+	videoID, err := uuid.Parse(event.VideoID)
+	if err != nil {
+		return err
+	}
+	delta := 1
+	if eventType == models.EventTypeBookmarkDeleted {
+		delta = -1
+	}
+	return c.videoScoreRepo.IncrementBookmarkCount(ctx, videoID, delta)
 }
 
 func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.RawMessage) error {

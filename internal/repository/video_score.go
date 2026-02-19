@@ -167,17 +167,65 @@ func (r *VideoScoreRepository) IncrementCommentCount(ctx context.Context, videoI
 	return err
 }
 
-// IncrementShareCount increments the share count for a video
-func (r *VideoScoreRepository) IncrementShareCount(ctx context.Context, videoID uuid.UUID) error {
+// IncrementShareCount increments or decrements the share count for a video.
+func (r *VideoScoreRepository) IncrementShareCount(ctx context.Context, videoID uuid.UUID, delta int) error {
 	query := `
 		INSERT INTO video_scores (video_id, share_count)
-		VALUES ($1, 1)
+		VALUES ($1, GREATEST(0, $2))
 		ON CONFLICT (video_id) DO UPDATE SET
-			share_count = video_scores.share_count + 1,
+			share_count = GREATEST(0, video_scores.share_count + $2),
 			updated_at = NOW()
 	`
-	_, err := r.db.ExecContext(ctx, query, videoID)
+	_, err := r.db.ExecContext(ctx, query, videoID, delta)
 	return err
+}
+
+// IncrementBookmarkCount increments or decrements bookmark count for a video.
+func (r *VideoScoreRepository) IncrementBookmarkCount(ctx context.Context, videoID uuid.UUID, delta int) error {
+	query := `
+		INSERT INTO video_scores (video_id, bookmark_count)
+		VALUES ($1, GREATEST(0, $2))
+		ON CONFLICT (video_id) DO UPDATE SET
+			bookmark_count = GREATEST(0, video_scores.bookmark_count + $2),
+			updated_at = NOW()
+	`
+	_, err := r.db.ExecContext(ctx, query, videoID, delta)
+	return err
+}
+
+// UpsertEngagementCounts upserts only aggregate counters, preserving other projection fields.
+func (r *VideoScoreRepository) UpsertEngagementCounts(ctx context.Context, videoID uuid.UUID, viewCount, likeCount, commentCount, shareCount, bookmarkCount int64) error {
+	query := `
+		INSERT INTO video_scores (video_id, view_count, like_count, comment_count, share_count, bookmark_count)
+		VALUES ($1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6))
+		ON CONFLICT (video_id) DO UPDATE SET
+			view_count = GREATEST(0, video_scores.view_count, EXCLUDED.view_count),
+			like_count = GREATEST(0, video_scores.like_count, EXCLUDED.like_count),
+			comment_count = GREATEST(0, video_scores.comment_count, EXCLUDED.comment_count),
+			share_count = GREATEST(0, video_scores.share_count, EXCLUDED.share_count),
+			bookmark_count = GREATEST(0, video_scores.bookmark_count, EXCLUDED.bookmark_count),
+			updated_at = NOW()
+	`
+	_, err := r.db.ExecContext(ctx, query, videoID, viewCount, likeCount, commentCount, shareCount, bookmarkCount)
+	return err
+}
+
+// ListRecentVideoIDs returns recently updated projection keys for periodic reconciliation.
+func (r *VideoScoreRepository) ListRecentVideoIDs(ctx context.Context, limit int) ([]uuid.UUID, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	query := `
+		SELECT video_id
+		FROM video_scores
+		ORDER BY updated_at DESC
+		LIMIT $1
+	`
+	var ids []uuid.UUID
+	if err := r.db.SelectContext(ctx, &ids, query, limit); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // GetTopVideosByQuality returns top videos by quality score

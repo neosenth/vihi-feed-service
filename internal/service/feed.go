@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
@@ -37,6 +40,23 @@ type FeedService struct {
 	userClient         *userclient.Client
 	jobClient          *jobclient.Client
 	config             *config.FeedSettings
+	backfillMu         sync.Mutex
+	fallbackVideoIDs   map[uuid.UUID]struct{}
+}
+
+func feedVariantFYP(includeSeen bool) string {
+	return fmt.Sprintf("include_seen:%t", includeSeen)
+}
+
+func feedVariantFollowing(includeSeen bool) string {
+	return fmt.Sprintf("include_seen:%t", includeSeen)
+}
+
+func feedVariantNearby(loc *models.Location, radiusKm float64) string {
+	if loc == nil {
+		return ""
+	}
+	return fmt.Sprintf("lat:%.6f:lng:%.6f:r:%.2f", loc.Latitude, loc.Longitude, radiusKm)
 }
 
 // NewFeedService creates a new feed service
@@ -65,13 +85,15 @@ func NewFeedService(
 		userClient:         userClient,
 		jobClient:          jobClient,
 		config:             cfg,
+		fallbackVideoIDs:   make(map[uuid.UUID]struct{}),
 	}
 }
 
 // GetForYouFeed returns personalized For You Page feed
 func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, page, pageSize int, includeSeen bool) ([]models.FeedVideo, int64, error) {
+	cacheVariant := feedVariantFYP(includeSeen)
 	// Try cache first
-	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFYP); err == nil && cached != nil {
+	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFYP, cacheVariant); err == nil && cached != nil {
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -162,18 +184,15 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	if len(candidates) < s.config.FYPSize {
 		topVideos, err := s.videoScoreRepo.GetTopVideosByQuality(ctx, 50)
 		if err == nil {
+			seenCandidates := make(map[uuid.UUID]struct{}, len(candidates))
+			for _, c := range candidates {
+				seenCandidates[c.VideoID] = struct{}{}
+			}
 			for _, score := range topVideos {
-				// Dedup
-				found := false
-				for _, c := range candidates {
-					if c.VideoID == score.VideoID {
-						found = true
-						break
-					}
-				}
-				if !found {
+				if _, exists := seenCandidates[score.VideoID]; !exists {
 					video := s.videoScoreToFeedVideo(&score, models.FeedReasonTrending)
 					candidates = append(candidates, video)
+					seenCandidates[score.VideoID] = struct{}{}
 				}
 			}
 		}
@@ -191,7 +210,7 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	// Cache the result
-	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeFYP, candidates, s.config.FYPCacheTTL); err != nil {
+	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeFYP, cacheVariant, candidates, s.config.FYPCacheTTL); err != nil {
 		log.Printf("Failed to cache FYP feed: %v", err)
 	}
 
@@ -212,8 +231,9 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 
 // GetFollowingFeed returns videos from followed creators
 func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, followingIDs []uuid.UUID, page, pageSize int, includeSeen bool) ([]models.FeedVideo, int64, bool, error) {
+	cacheVariant := feedVariantFollowing(includeSeen)
 	// Try cache first
-	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFollowing); err == nil && cached != nil {
+	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFollowing, cacheVariant); err == nil && cached != nil {
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -265,7 +285,7 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 	}
 
 	// Cache
-	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeFollowing, candidates, s.config.FollowingCacheTTL); err != nil {
+	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeFollowing, cacheVariant, candidates, s.config.FollowingCacheTTL); err != nil {
 		log.Printf("Failed to cache following feed: %v", err)
 	}
 
@@ -300,8 +320,9 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 		radiusKm = s.config.MaxNearbyRadiusKm
 	}
 
+	cacheVariant := feedVariantNearby(loc, radiusKm)
 	// Try cache first
-	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeNearby); err == nil && cached != nil {
+	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeNearby, cacheVariant); err == nil && cached != nil {
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -345,7 +366,7 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	// Cache
-	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeNearby, candidates, s.config.NearbyCacheTTL); err != nil {
+	if err := s.cache.SetFeed(ctx, userID, models.FeedTypeNearby, cacheVariant, candidates, s.config.NearbyCacheTTL); err != nil {
 		log.Printf("Failed to cache nearby feed: %v", err)
 	}
 
@@ -557,7 +578,7 @@ func (s *FeedService) UpdateUserLocation(ctx context.Context, userID uuid.UUID, 
 	}
 
 	// Invalidate nearby feed
-	s.cache.InvalidateFeed(ctx, userID, models.FeedTypeNearby)
+	s.cache.InvalidateFeed(ctx, userID, models.FeedTypeNearby, "")
 
 	return nil
 }
@@ -617,7 +638,7 @@ func (s *FeedService) NotInterested(ctx context.Context, userID uuid.UUID, conte
 
 // RefreshFeed forces a feed refresh
 func (s *FeedService) RefreshFeed(ctx context.Context, userID uuid.UUID, feedType string) error {
-	return s.cache.InvalidateFeed(ctx, userID, feedType)
+	return s.cache.InvalidateFeed(ctx, userID, feedType, "")
 }
 
 // discoveryVideosToFeed converts InternalVideoService Video list to FeedVideo with scores and interaction state.
@@ -797,9 +818,8 @@ func (s *FeedService) enrichWithJobSummary(ctx context.Context, videos []models.
 	for i := range videos {
 		videoIDs[i] = videos[i].VideoID.String()
 	}
-	jobs, err := s.jobClient.BatchGetJobsByVideoIds(ctx, videoIDs)
-	if err != nil {
-		log.Printf("Feed: failed to get job summaries: %v", err)
+	jobs := s.fetchJobsByVideoIDs(ctx, videoIDs)
+	if len(jobs) == 0 {
 		return
 	}
 	for i := range videos {
@@ -887,6 +907,28 @@ func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UU
 		out.BookmarkCount = score.BookmarkCount
 		out.CreatedAt = score.CreatedAt
 		out.PublishedAt = score.CreatedAt
+	} else if s.interactionClient != nil {
+		// Fallback: if projection row is missing, fetch counters from interaction source-of-truth.
+		stats, statsErr := s.interactionClient.GetVideoEngagementStats(ctx, videoID)
+		if statsErr == nil && stats != nil {
+			out.ViewCount = stats.ViewCount
+			out.LikeCount = stats.LikeCount
+			out.CommentCount = stats.CommentCount
+			out.ShareCount = stats.ShareCount
+			out.BookmarkCount = stats.BookmarkCount
+			if upsertErr := s.videoScoreRepo.UpsertEngagementCounts(
+				ctx,
+				videoID,
+				stats.ViewCount,
+				stats.LikeCount,
+				stats.CommentCount,
+				stats.ShareCount,
+				stats.BookmarkCount,
+			); upsertErr != nil {
+				log.Printf("Feed: failed to backfill missing video_score row for %s: %v", videoID, upsertErr)
+			}
+		}
+		s.enqueueFallbackVideoID(videoID)
 	}
 	if out.CreatorID != uuid.Nil && s.userClient != nil {
 		summaries, _ := s.userClient.GetUsersBatch(ctx, []uuid.UUID{out.CreatorID})
@@ -895,12 +937,12 @@ func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UU
 		}
 	}
 	if s.jobClient != nil {
-		jobs, jobErr := s.jobClient.BatchGetJobsByVideoIds(ctx, []string{videoID.String()})
-		if jobErr == nil {
-			if job := jobs[videoID.String()]; job != nil {
-				out.IsJob = true
-				out.JobSummary = jobProtoToSummary(job)
-			}
+		jobs := s.fetchJobsByVideoIDs(ctx, []string{videoID.String()})
+		if job := jobs[videoID.String()]; job != nil {
+			out.IsJob = true
+			out.JobSummary = jobProtoToSummary(job)
+		} else {
+			log.Printf("Feed: job mapping miss for video_id=%s", videoID)
 		}
 	}
 	if requestingUserID != nil && *requestingUserID != uuid.Nil {
@@ -909,6 +951,105 @@ func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UU
 		*out = v[0]
 	}
 	return out, nil
+}
+
+func (s *FeedService) fetchJobsByVideoIDs(ctx context.Context, videoIDs []string) map[string]*jobv1.Job {
+	if s.jobClient == nil || len(videoIDs) == 0 {
+		return nil
+	}
+	jobs, err := s.jobClient.BatchGetJobsByVideoIds(ctx, videoIDs)
+	if err != nil {
+		log.Printf("Feed: BatchGetJobsByVideoIds failed: %v", err)
+		return nil
+	}
+	return jobs
+}
+
+func (s *FeedService) enqueueFallbackVideoID(videoID uuid.UUID) {
+	s.backfillMu.Lock()
+	defer s.backfillMu.Unlock()
+	if len(s.fallbackVideoIDs) >= s.config.ProjectionFallbackQueueMax {
+		return
+	}
+	s.fallbackVideoIDs[videoID] = struct{}{}
+}
+
+func (s *FeedService) dequeueFallbackVideoIDs(max int) []uuid.UUID {
+	if max <= 0 {
+		max = 100
+	}
+	s.backfillMu.Lock()
+	defer s.backfillMu.Unlock()
+	out := make([]uuid.UUID, 0, max)
+	for id := range s.fallbackVideoIDs {
+		out = append(out, id)
+		delete(s.fallbackVideoIDs, id)
+		if len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+// RunProjectionBackfill periodically reconciles projection counters with interaction source-of-truth.
+func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.Duration, batchSize int) {
+	if interval <= 0 {
+		interval = 10 * time.Minute
+	}
+	if batchSize <= 0 {
+		batchSize = 200
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	reconcileOnce := func() {
+		if s.interactionClient == nil {
+			return
+		}
+		ids := s.dequeueFallbackVideoIDs(batchSize)
+		if len(ids) < batchSize {
+			remaining := batchSize - len(ids)
+			recent, err := s.videoScoreRepo.ListRecentVideoIDs(ctx, remaining)
+			if err == nil {
+				seen := make(map[uuid.UUID]bool, len(ids))
+				for _, id := range ids {
+					seen[id] = true
+				}
+				for _, id := range recent {
+					if !seen[id] {
+						ids = append(ids, id)
+					}
+				}
+			}
+		}
+		for _, id := range ids {
+			stats, err := s.interactionClient.GetVideoEngagementStats(ctx, id)
+			if err != nil || stats == nil {
+				continue
+			}
+			if upsertErr := s.videoScoreRepo.UpsertEngagementCounts(
+				ctx,
+				id,
+				stats.ViewCount,
+				stats.LikeCount,
+				stats.CommentCount,
+				stats.ShareCount,
+				stats.BookmarkCount,
+			); upsertErr != nil {
+				log.Printf("Feed: projection reconcile upsert failed for %s: %v", id, upsertErr)
+			}
+		}
+	}
+
+	reconcileOnce()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reconcileOnce()
+		}
+	}
 }
 
 // GetSharePreview aggregates share-preview data for a video using existing APIs only:
@@ -1048,49 +1189,35 @@ func (s *FeedService) rankVideos(ctx context.Context, videos []models.FeedVideo,
 		}
 	}
 
-	// Sort by score (simple bubble sort for now)
-	for i := 0; i < len(videos); i++ {
-		for j := i + 1; j < len(videos); j++ {
-			iScore := 0.0
-			jScore := 0.0
-			if videos[i].FeedReason != nil {
-				iScore = videos[i].FeedReason.Scores["total"]
-			}
-			if videos[j].FeedReason != nil {
-				jScore = videos[j].FeedReason.Scores["total"]
-			}
-			if jScore > iScore {
-				videos[i], videos[j] = videos[j], videos[i]
-			}
+	sort.Slice(videos, func(i, j int) bool {
+		iScore := 0.0
+		jScore := 0.0
+		if videos[i].FeedReason != nil {
+			iScore = videos[i].FeedReason.Scores["total"]
 		}
-	}
+		if videos[j].FeedReason != nil {
+			jScore = videos[j].FeedReason.Scores["total"]
+		}
+		return jScore > iScore
+	})
 
 	return videos
 }
 
 func (s *FeedService) rankFollowingVideos(videos []models.FeedVideo) []models.FeedVideo {
-	// Sort by creation time (most recent first) with engagement boost
-	for i := 0; i < len(videos); i++ {
-		for j := i + 1; j < len(videos); j++ {
-			// Compare by time, but give boost to highly engaged videos
-			iTime := videos[i].CreatedAt.Unix()
-			jTime := videos[j].CreatedAt.Unix()
-
-			// Engagement boost: add virtual seconds for engagement
-			if videos[i].ViewCount > 0 {
-				engRate := float64(videos[i].LikeCount) / float64(videos[i].ViewCount)
-				iTime += int64(engRate * 3600) // Up to 1 hour boost
-			}
-			if videos[j].ViewCount > 0 {
-				engRate := float64(videos[j].LikeCount) / float64(videos[j].ViewCount)
-				jTime += int64(engRate * 3600)
-			}
-
-			if jTime > iTime {
-				videos[i], videos[j] = videos[j], videos[i]
-			}
+	sort.Slice(videos, func(i, j int) bool {
+		iTime := videos[i].CreatedAt.Unix()
+		jTime := videos[j].CreatedAt.Unix()
+		if videos[i].ViewCount > 0 {
+			engRate := float64(videos[i].LikeCount) / float64(videos[i].ViewCount)
+			iTime += int64(engRate * 3600)
 		}
-	}
+		if videos[j].ViewCount > 0 {
+			engRate := float64(videos[j].LikeCount) / float64(videos[j].ViewCount)
+			jTime += int64(engRate * 3600)
+		}
+		return jTime > iTime
+	})
 	return videos
 }
 

@@ -126,6 +126,16 @@ func main() {
 		jobClient,
 		&cfg.Feed,
 	)
+	if cfg.Feed.ProjectionBackfillEnabled {
+		backfillCtx, backfillCancel := context.WithCancel(context.Background())
+		defer backfillCancel()
+		go feedService.RunProjectionBackfill(backfillCtx, cfg.Feed.ProjectionBackfillInterval, cfg.Feed.ProjectionBackfillBatchSize)
+		log.Printf(
+			"Projection backfill enabled (interval=%s batch_size=%d)",
+			cfg.Feed.ProjectionBackfillInterval,
+			cfg.Feed.ProjectionBackfillBatchSize,
+		)
+	}
 
 	// Initialize handler
 	feedHandler := handler.NewFeedHandler(feedService, feedUserClient)
