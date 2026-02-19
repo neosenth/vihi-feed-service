@@ -30,6 +30,27 @@ func NewFeedHandler(feedService *service.FeedService, userClient *userclient.Cli
 // Ensure FeedHandler implements the interface
 var _ feedv1connect.FeedServiceHandler = (*FeedHandler)(nil)
 
+// GetFeedVideo returns one canonical FeedVideo payload by video_id.
+func (h *FeedHandler) GetFeedVideo(ctx context.Context, req *connect.Request[feedv1.GetFeedVideoRequest]) (*connect.Response[feedv1.GetFeedVideoResponse], error) {
+	videoID, err := uuid.Parse(req.Msg.VideoId)
+	if err != nil {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	var requester *uuid.UUID
+	if userID, ok := middleware.GetUserID(ctx); ok && userID != uuid.Nil {
+		requester = &userID
+	}
+	video, err := h.feedService.GetFeedVideoByVideoID(ctx, videoID, requester)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	videos := feedVideosToProto([]models.FeedVideo{*video})
+	if len(videos) == 0 {
+		return nil, errutil.ToConnectError(errutil.ErrNotFound)
+	}
+	return connect.NewResponse(&feedv1.GetFeedVideoResponse{Video: videos[0]}), nil
+}
+
 // GetForYouFeed returns personalized For You Page feed
 func (h *FeedHandler) GetForYouFeed(ctx context.Context, req *connect.Request[feedv1.GetForYouFeedRequest]) (*connect.Response[feedv1.GetForYouFeedResponse], error) {
 	userID := middleware.MustGetUserID(ctx)

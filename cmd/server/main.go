@@ -186,11 +186,13 @@ func main() {
 	// Create server
 	addr := fmt.Sprintf("%s:%d", cfg.Service.Host, cfg.Service.Port)
 	server := &http.Server{
-		Addr:         addr,
-		Handler:      h2c.NewHandler(mux, &http2.Server{}),
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		Addr:              addr,
+		Handler:           h2c.NewHandler(mux, &http2.Server{}),
+		ReadTimeout:       cfg.Service.ReadTimeout,
+		WriteTimeout:      cfg.Service.WriteTimeout,
+		IdleTimeout:       cfg.Service.IdleTimeout,
+		ReadHeaderTimeout: cfg.Service.ReadHeaderTimeout,
+		MaxHeaderBytes:    cfg.Service.MaxHeaderBytes,
 	}
 
 	// Start server in goroutine
@@ -240,6 +242,7 @@ func connectDB(cfg config.DatabaseConfig) (*sqlx.DB, error) {
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.MaxIdleConns)
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 
 	// Verify connection
 	if err := db.Ping(); err != nil {

@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -28,13 +29,13 @@ const (
 
 // AuthInterceptor extracts user ID from request metadata
 // Also supports internal RPCs (service-to-service only)
-func AuthInterceptor(cfg *config.Config) connect.UnaryInterceptorFunc {
+func AuthInterceptor(_ *config.Config) connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			procedure := req.Spec().Procedure
 
 			// Check if this is an internal-only endpoint (service-to-service only)
-			if cfg.Service.InternalEndpoints[procedure] {
+			if strings.HasPrefix(procedure, "/feed.v1.InternalFeedService/") {
 				// Internal endpoint - validate service header
 				serviceName := req.Header().Get(HeaderServiceName)
 				if serviceName == "" {

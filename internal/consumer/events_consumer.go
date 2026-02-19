@@ -47,7 +47,7 @@ func NewEventsConsumer(
 		DualStack: true,
 	}
 
-	topics := []string{cfg.TopicEvents, cfg.TopicVideoLifecycle}
+	topics := []string{cfg.TopicEvents}
 	readers := make([]topicReader, 0, len(topics))
 
 	for _, topic := range topics {

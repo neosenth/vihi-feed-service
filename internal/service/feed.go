@@ -849,12 +849,13 @@ type SharePreviewOutput struct {
 	LikeCount        int64
 	CommentCount     int64
 	ShareCount       int64
+	IsJob            bool
+	Job              *models.JobSummary
 }
 
-// GetSharePreview aggregates share-preview data for a video using existing APIs only:
-// BatchGetPlaybackURLs (thumbnail, caption), GetVideoScore (counts, creator_id), GetUsersBatch (creator name, avatar).
-// Returns errutil.ErrNotFound if the video is not public/ready (no BatchGetPlaybackURLs entry).
-func (s *FeedService) GetSharePreview(ctx context.Context, videoID uuid.UUID) (*SharePreviewOutput, error) {
+// GetFeedVideoByVideoID builds a canonical FeedVideo payload for a single video_id.
+// It relies on BatchGetPlaybackURLs as the readiness/public gate and enriches counts/creator/job.
+func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UUID, requestingUserID *uuid.UUID) (*models.FeedVideo, error) {
 	if s.videoClient == nil {
 		return nil, errutil.ErrUnavailable
 	}
@@ -866,25 +867,72 @@ func (s *FeedService) GetSharePreview(ctx context.Context, videoID uuid.UUID) (*
 	if info == nil {
 		return nil, errutil.ErrNotFound
 	}
-	out := &SharePreviewOutput{
-		ThumbnailURL: info.ThumbnailUrl,
-		Caption:      info.Caption,
+	out := &models.FeedVideo{
+		VideoID: videoID,
+		VideoSummary: &models.VideoSummary{
+			HlsUrl:       info.HlsUrl,
+			ThumbnailUrl: info.ThumbnailUrl,
+			VttUrl:       info.VttUrl,
+			Caption:      info.Caption,
+			PreviewUrl:   info.PreviewUrl,
+		},
 	}
-	base := strings.TrimSuffix(s.config.ShareLinkBaseURL, "/")
-	out.AppDeepLink = base + "/v/" + videoID.String()
-
 	score, _ := s.videoScoreRepo.GetVideoScore(ctx, videoID)
 	if score != nil {
+		out.CreatorID = score.CreatorID
+		out.ViewCount = score.ViewCount
 		out.LikeCount = score.LikeCount
 		out.CommentCount = score.CommentCount
 		out.ShareCount = score.ShareCount
-		if score.CreatorID != uuid.Nil && s.userClient != nil {
-			summaries, _ := s.userClient.GetUsersBatch(ctx, []uuid.UUID{score.CreatorID})
-			if c := summaries[score.CreatorID]; c != nil {
-				out.CreatorName = c.Username
-				out.CreatorAvatarURL = c.AvatarURL
+		out.BookmarkCount = score.BookmarkCount
+		out.CreatedAt = score.CreatedAt
+		out.PublishedAt = score.CreatedAt
+	}
+	if out.CreatorID != uuid.Nil && s.userClient != nil {
+		summaries, _ := s.userClient.GetUsersBatch(ctx, []uuid.UUID{out.CreatorID})
+		if c := summaries[out.CreatorID]; c != nil {
+			out.Creator = c
+		}
+	}
+	if s.jobClient != nil {
+		jobs, jobErr := s.jobClient.BatchGetJobsByVideoIds(ctx, []string{videoID.String()})
+		if jobErr == nil {
+			if job := jobs[videoID.String()]; job != nil {
+				out.IsJob = true
+				out.JobSummary = jobProtoToSummary(job)
 			}
 		}
+	}
+	if requestingUserID != nil && *requestingUserID != uuid.Nil {
+		v := []models.FeedVideo{*out}
+		s.enrichWithInteractionState(ctx, *requestingUserID, v)
+		*out = v[0]
+	}
+	return out, nil
+}
+
+// GetSharePreview aggregates share-preview data for a video using existing APIs only:
+// BatchGetPlaybackURLs (thumbnail, caption), GetVideoScore (counts, creator_id), GetUsersBatch (creator name, avatar).
+// Returns errutil.ErrNotFound if the video is not public/ready (no BatchGetPlaybackURLs entry).
+func (s *FeedService) GetSharePreview(ctx context.Context, videoID uuid.UUID) (*SharePreviewOutput, error) {
+	fv, err := s.GetFeedVideoByVideoID(ctx, videoID, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := &SharePreviewOutput{
+		ThumbnailURL: fv.VideoSummary.ThumbnailUrl,
+		Caption:      fv.VideoSummary.Caption,
+		LikeCount:    fv.LikeCount,
+		CommentCount: fv.CommentCount,
+		ShareCount:   fv.ShareCount,
+		IsJob:        fv.IsJob,
+		Job:          fv.JobSummary,
+	}
+	base := strings.TrimSuffix(s.config.ShareLinkBaseURL, "/")
+	out.AppDeepLink = base + "/v/" + videoID.String()
+	if fv.Creator != nil {
+		out.CreatorName = fv.Creator.Username
+		out.CreatorAvatarURL = fv.Creator.AvatarURL
 	}
 	return out, nil
 }

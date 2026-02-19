@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -53,9 +54,12 @@ type ServiceConfig struct {
 	Port              int
 	Environment       string
 	LogLevel          string
-	ServiceName       string          // Name of this service (alias for Name)
-	InternalEndpoints map[string]bool // Service-to-service only RPCs
 	EnableReflection  bool
+	ReadTimeout       time.Duration
+	WriteTimeout      time.Duration
+	IdleTimeout       time.Duration
+	ReadHeaderTimeout time.Duration
+	MaxHeaderBytes    int
 }
 
 // DatabaseConfig holds PostgreSQL settings
@@ -69,6 +73,7 @@ type DatabaseConfig struct {
 	MaxOpenConns    int
 	MaxIdleConns    int
 	ConnMaxLifetime time.Duration
+	ConnMaxIdleTime time.Duration
 }
 
 // RedisConfig holds Redis settings
@@ -87,10 +92,9 @@ type RedisConfig struct {
 
 // KafkaConfig holds Kafka settings
 type KafkaConfig struct {
-	Brokers             []string
-	ConsumerGroup       string
-	TopicEvents         string
-	TopicVideoLifecycle string
+	Brokers       []string
+	ConsumerGroup string
+	TopicEvents   string
 }
 
 // FeedMLConfig holds ML service connection settings
@@ -141,20 +145,24 @@ func Load() (*Config, error) {
 			Port:              getEnvAsIntOrDefault("SERVICE_PORT", 8080),
 			Environment:       getEnvOrDefault("ENVIRONMENT", "development"),
 			LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
-			ServiceName:       getEnvOrDefault("SERVICE_NAME", "feed-service"),
-			InternalEndpoints: make(map[string]bool),
 			EnableReflection:  getEnvAsBoolOrDefault("ENABLE_REFLECTION", false),
+			ReadTimeout:       getEnvAsDurationOrDefault("SERVICE_READ_TIMEOUT", 30*time.Second),
+			WriteTimeout:      getEnvAsDurationOrDefault("SERVICE_WRITE_TIMEOUT", 30*time.Second),
+			IdleTimeout:       getEnvAsDurationOrDefault("SERVICE_IDLE_TIMEOUT", 120*time.Second),
+			ReadHeaderTimeout: getEnvAsDurationOrDefault("SERVICE_READ_HEADER_TIMEOUT", 10*time.Second),
+			MaxHeaderBytes:    getEnvAsIntOrDefault("SERVICE_MAX_HEADER_BYTES", 1<<20),
 		},
 		Database: DatabaseConfig{
 			Host:            getEnvOrDefault("DB_HOST", "localhost"),
 			Port:            getEnvAsIntOrDefault("DB_PORT", 5432),
-			User:            getEnvOrDefault("DB_USER", "vihi"),
-			Password:        getEnvOrDefault("DB_PASSWORD", "vihi"),
-			Database:        getEnvOrDefault("DB_NAME", "vihi_feed"),
+			User:            getEnvOrDefault("DB_USER", ""),
+			Password:        getEnvOrDefault("DB_PASSWORD", ""),
+			Database:        getEnvOrDefault("DB_NAME", "vihi_feed_db"),
 			SSLMode:         getEnvOrDefault("DB_SSLMODE", "disable"),
 			MaxOpenConns:    getEnvAsIntOrDefault("DB_MAX_OPEN_CONNS", 25),
 			MaxIdleConns:    getEnvAsIntOrDefault("DB_MAX_IDLE_CONNS", 5),
 			ConnMaxLifetime: getEnvAsDurationOrDefault("DB_CONN_MAX_LIFETIME", 5*time.Minute),
+			ConnMaxIdleTime: getEnvAsDurationOrDefault("DB_CONN_MAX_IDLE_TIME", 2*time.Minute),
 		},
 		Redis: RedisConfig{
 			Mode:             getEnvOrDefault("REDIS_MODE", "standalone"),
@@ -169,10 +177,9 @@ func Load() (*Config, error) {
 			KeyPrefix:        getEnvOrDefault("REDIS_KEY_PREFIX", ""),
 		},
 		Kafka: KafkaConfig{
-			Brokers:             strings.Split(getEnvOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),
-			ConsumerGroup:       getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service-group"),
-			TopicEvents:         getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
-			TopicVideoLifecycle: getEnvOrDefault("KAFKA_TOPIC_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
+			Brokers:       getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
+			ConsumerGroup: getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service-group"),
+			TopicEvents:   getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
 		},
 		FeedML: FeedMLConfig{
 			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),
@@ -230,11 +237,51 @@ func Load() (*Config, error) {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if c.Service.Port < 1 || c.Service.Port > 65535 {
+		return fmt.Errorf("SERVICE_PORT must be 1-65535")
+	}
+	if c.Service.MaxHeaderBytes < 1024 {
+		return fmt.Errorf("SERVICE_MAX_HEADER_BYTES must be >= 1024")
+	}
 	if c.Database.Host == "" {
 		return fmt.Errorf("database host is required")
 	}
+	if c.Database.User == "" || c.Database.Password == "" {
+		return fmt.Errorf("DB_USER and DB_PASSWORD are required")
+	}
 	if c.Database.Database == "" {
 		return fmt.Errorf("database name is required")
+	}
+	if c.Redis.Mode == "sentinel" {
+		if len(c.Redis.SentinelAddrs) == 0 {
+			return fmt.Errorf("REDIS_SENTINEL_ADDRS is required in sentinel mode")
+		}
+		if c.Redis.MasterName == "" {
+			return fmt.Errorf("REDIS_MASTER_NAME is required in sentinel mode")
+		}
+	}
+	if len(c.Kafka.Brokers) == 0 || strings.TrimSpace(c.Kafka.Brokers[0]) == "" {
+		return fmt.Errorf("KAFKA_BROKERS is required")
+	}
+	if c.Kafka.TopicEvents == "" {
+		return fmt.Errorf("KAFKA_TOPIC_EVENTS is required")
+	}
+	if c.Kafka.ConsumerGroup == "" {
+		return fmt.Errorf("KAFKA_CONSUMER_GROUP is required")
+	}
+	if err := mustBeValidURL("VIDEO_SERVICE_URL", c.Video.ServiceURL); err != nil {
+		return err
+	}
+	if err := mustBeValidURL("USER_SERVICE_URL", c.User.ServiceURL); err != nil {
+		return err
+	}
+	if err := mustBeValidURL("JOB_SERVICE_URL", c.Job.ServiceURL); err != nil {
+		return err
+	}
+	if c.Interaction.Enabled {
+		if err := mustBeValidURL("INTERACTION_SERVICE_URL", c.Interaction.ServiceURL); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -304,7 +351,25 @@ func getEnvAsDurationOrDefault(key string, defaultValue time.Duration) time.Dura
 
 func getEnvSlice(key string, defaultValue []string) []string {
 	if value := os.Getenv(key); value != "" {
-		return strings.Split(value, ",")
+		parts := strings.Split(value, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
 	}
 	return defaultValue
+}
+
+func mustBeValidURL(name, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be a valid http/https URL", name)
+	}
+	return nil
 }
