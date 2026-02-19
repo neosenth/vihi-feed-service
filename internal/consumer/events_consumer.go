@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log"
 	"net"
+	"strings"
+	"sync"
 	"time"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
@@ -30,6 +32,9 @@ type EventsConsumer struct {
 	feedRepo       *repository.FeedRepository
 	cfg            *config.KafkaConfig
 	stopChan       chan struct{}
+	dialer         *kafka.Dialer
+	mu             sync.RWMutex
+	stopped        bool
 }
 
 // NewEventsConsumer creates a new events consumer with one reader per topic,
@@ -48,55 +53,45 @@ func NewEventsConsumer(
 	}
 
 	topics := []string{cfg.TopicEvents}
-	readers := make([]topicReader, 0, len(topics))
-
-	for _, topic := range topics {
-		reader := kafka.NewReader(kafka.ReaderConfig{
-			Brokers:     cfg.Brokers,
-			GroupID:     cfg.ConsumerGroup,
-			Topic:       topic,
-			StartOffset: kafka.LastOffset,
-			Dialer:      dialer,
-
-			MaxWait:          500 * time.Millisecond,
-			ReadBatchTimeout: 10 * time.Second,
-
-			SessionTimeout:    30 * time.Second,
-			RebalanceTimeout:  30 * time.Second,
-			HeartbeatInterval: 3 * time.Second,
-
-			MinBytes:       1,
-			MaxBytes:       10e6,
-			CommitInterval: 1 * time.Second,
-
-			Logger:      nil,
-			ErrorLogger: log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
-		})
-		readers = append(readers, topicReader{reader: reader, topic: topic})
-	}
-
-	return &EventsConsumer{
-		readers:        readers,
+	c := &EventsConsumer{
+		readers:        make([]topicReader, 0, len(topics)),
 		videoScoreRepo: videoScoreRepo,
 		feedRepo:       feedRepo,
 		cfg:            cfg,
 		stopChan:       make(chan struct{}),
+		dialer:         dialer,
 	}
+
+	for _, topic := range topics {
+		c.readers = append(c.readers, topicReader{
+			reader: c.newReader(topic),
+			topic:  topic,
+		})
+	}
+
+	return c
 }
 
 // Start starts one goroutine per topic reader (same pattern as notification-service).
 func (c *EventsConsumer) Start() {
-	for _, tr := range c.readers {
+	for i, tr := range c.readers {
 		tr := tr
+		readerIdx := i
 		log.Printf("Starting events consumer for topic: %s", tr.topic)
-		go c.consumeTopic(tr.reader, tr.topic)
+		go c.consumeTopic(readerIdx, tr.topic)
 	}
 }
 
 // Stop stops all consumers: close stopChan then close each reader.
 func (c *EventsConsumer) Stop() error {
+	c.mu.Lock()
+	c.stopped = true
+	readers := make([]topicReader, len(c.readers))
+	copy(readers, c.readers)
+	c.mu.Unlock()
+
 	close(c.stopChan)
-	for _, tr := range c.readers {
+	for _, tr := range readers {
 		if err := tr.reader.Close(); err != nil {
 			log.Printf("Error closing kafka reader for topic %s: %v", tr.topic, err)
 		}
@@ -106,46 +101,144 @@ func (c *EventsConsumer) Stop() error {
 }
 
 // consumeTopic is the main loop for one reader (one topic).
-func (c *EventsConsumer) consumeTopic(reader *kafka.Reader, topic string) {
+func (c *EventsConsumer) consumeTopic(readerIdx int, topic string) {
+	resetBackoff := 2 * time.Second
+
 	for {
 		select {
 		case <-c.stopChan:
 			return
 		default:
-			c.readMessage(reader, topic)
+			reader := c.getReader(readerIdx)
+			if reader == nil {
+				time.Sleep(resetBackoff)
+				continue
+			}
+
+			shouldReset := c.readMessage(reader, topic)
+			if !shouldReset {
+				resetBackoff = 2 * time.Second
+				continue
+			}
+
+			if err := c.resetReader(readerIdx, topic); err != nil {
+				log.Printf("Failed to recreate kafka reader for topic %s: %v", topic, err)
+			}
+			time.Sleep(resetBackoff)
+			if resetBackoff < 30*time.Second {
+				resetBackoff *= 2
+				if resetBackoff > 30*time.Second {
+					resetBackoff = 30 * time.Second
+				}
+			}
 		}
 	}
 }
 
 // readMessage fetches one message, handles it, and commits. Uses a 30s fetch timeout
 // to tolerate K8s/Cilium latency; treats I/O timeout and context deadline as retriable.
-func (c *EventsConsumer) readMessage(reader *kafka.Reader, topic string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func (c *EventsConsumer) readMessage(reader *kafka.Reader, topic string) (shouldReset bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	msg, err := reader.FetchMessage(ctx)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return
+			return false
 		}
 		// I/O timeout and other network errors: log and back off (reader will reconnect)
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			log.Printf("Kafka read timeout on topic %s (retrying in 2s): %v", topic, err)
+		} else if shouldRecreateReader(err) {
+			log.Printf("Kafka reader entered unhealthy state for topic %s; recreating reader: %v", topic, err)
+			return true
 		} else {
 			log.Printf("Failed to fetch message from %s (retrying in 2s): %v", topic, err)
 		}
 		time.Sleep(2 * time.Second)
-		return
+		return false
 	}
 
 	if err := c.handleCloudEvent(ctx, msg); err != nil {
 		log.Printf("Error handling cloud event from topic %s: %v", msg.Topic, err)
-		return
+		return false
 	}
 
 	if err := reader.CommitMessages(ctx, msg); err != nil {
 		log.Printf("Error committing message from %s: %v", topic, err)
 	}
+	return false
+}
+
+func (c *EventsConsumer) newReader(topic string) *kafka.Reader {
+	return kafka.NewReader(kafka.ReaderConfig{
+		Brokers:     c.cfg.Brokers,
+		GroupID:     c.cfg.ConsumerGroup,
+		Topic:       topic,
+		StartOffset: kafka.LastOffset,
+		Dialer:      c.dialer,
+
+		MaxWait:          500 * time.Millisecond,
+		ReadBatchTimeout: 10 * time.Second,
+
+		SessionTimeout:    30 * time.Second,
+		RebalanceTimeout:  30 * time.Second,
+		HeartbeatInterval: 3 * time.Second,
+
+		MinBytes:       1,
+		MaxBytes:       10e6,
+		CommitInterval: 1 * time.Second,
+
+		Logger:      nil,
+		ErrorLogger: log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
+	})
+}
+
+func (c *EventsConsumer) getReader(readerIdx int) *kafka.Reader {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if readerIdx < 0 || readerIdx >= len(c.readers) {
+		return nil
+	}
+	return c.readers[readerIdx].reader
+}
+
+func (c *EventsConsumer) resetReader(readerIdx int, topic string) error {
+	newReader := c.newReader(topic)
+
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		_ = newReader.Close()
+		return errors.New("consumer already stopped")
+	}
+	if readerIdx < 0 || readerIdx >= len(c.readers) {
+		c.mu.Unlock()
+		_ = newReader.Close()
+		return errors.New("invalid reader index")
+	}
+	oldReader := c.readers[readerIdx].reader
+	c.readers[readerIdx].reader = newReader
+	c.mu.Unlock()
+
+	if oldReader != nil {
+		if err := oldReader.Close(); err != nil {
+			log.Printf("Error closing stale kafka reader for topic %s: %v", topic, err)
+		}
+	}
+
+	log.Printf("Recreated kafka reader for topic %s", topic)
+	return nil
+}
+
+func shouldRecreateReader(err error) bool {
+	errMsg := strings.ToLower(err.Error())
+	return strings.Contains(errMsg, "failed to open connection to :0") ||
+		strings.Contains(errMsg, "connect: connection refused") ||
+		strings.Contains(errMsg, "not leader for partition") ||
+		strings.Contains(errMsg, "unexpected eof") ||
+		strings.Contains(errMsg, "failed to dial")
 }
 
 func (c *EventsConsumer) handleCloudEvent(ctx context.Context, msg kafka.Message) error {
