@@ -728,7 +728,7 @@ func (s *FeedService) enrichFeedVideos(ctx context.Context, userID uuid.UUID, vi
 	s.enrichWithInteractionState(ctx, userID, videos)
 	s.enrichWithCreator(ctx, videos)
 	s.enrichWithVideoSummary(ctx, videos)
-	s.enrichWithJobSummary(ctx, videos)
+	s.enrichWithJobSummary(ctx, userID, videos)
 }
 
 // enrichWithInteractionState sets is_liked, is_bookmarked, is_following_creator, is_commented on videos using the interaction service.
@@ -810,7 +810,7 @@ func (s *FeedService) enrichWithVideoSummary(ctx context.Context, videos []model
 }
 
 // enrichWithJobSummary sets is_job and job summary for videos that have an associated job (InternalJobService.BatchGetJobsByVideoIds).
-func (s *FeedService) enrichWithJobSummary(ctx context.Context, videos []models.FeedVideo) {
+func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
 	if s.jobClient == nil || len(videos) == 0 {
 		return
 	}
@@ -822,11 +822,34 @@ func (s *FeedService) enrichWithJobSummary(ctx context.Context, videos []models.
 	if len(jobs) == 0 {
 		return
 	}
+	jobIDs := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		if job != nil && job.Id != "" {
+			jobIDs = append(jobIDs, job.Id)
+		}
+	}
+	bidStates := map[string]*jobv1.BidStateByJob{}
+	if userID != uuid.Nil && len(jobIDs) > 0 {
+		states, err := s.jobClient.BatchGetBidStatesByBidder(ctx, jobIDs, userID.String())
+		if err != nil {
+			log.Printf("Feed: failed to get bid states: %v", err)
+		} else {
+			bidStates = states
+		}
+	}
 	for i := range videos {
 		vid := videos[i].VideoID.String()
 		if job := jobs[vid]; job != nil {
 			videos[i].IsJob = true
-			videos[i].JobSummary = jobProtoToSummary(job)
+			summary := jobProtoToSummary(job)
+			if summary != nil {
+				if state := bidStates[job.Id]; state != nil {
+					summary.HasBid = state.HasBid
+					summary.MyBidID = state.BidId
+				}
+				summary.CanBid = !summary.HasBid
+			}
+			videos[i].JobSummary = summary
 		}
 	}
 }
@@ -837,15 +860,15 @@ func jobProtoToSummary(job *jobv1.Job) *models.JobSummary {
 		return nil
 	}
 	s := &models.JobSummary{
-		JobID:        job.Id,
-		Title:        job.Title,
-		Tags:         job.Tags,
-		BudgetMin:    job.BudgetMin,
-		BudgetMax:    job.BudgetMax,
-		Currency:     job.Currency,
-		BidCount:     job.TotalBidCount,
-		LocationName: job.LocationName,
-		Deadline:     job.Deadline,
+		JobID:          job.Id,
+		Title:          job.Title,
+		Tags:           job.Tags,
+		EstimatedPrice: job.EstimatedPrice,
+		AcceptedPrice:  job.AcceptedPrice,
+		Currency:       job.Currency,
+		BidCount:       job.TotalBidCount,
+		LocationName:   job.LocationName,
+		Deadline:       job.Deadline,
 	}
 	if job.Status != jobv1.JobStatus_JOB_STATUS_UNSPECIFIED {
 		s.JobStatus = job.Status.String()

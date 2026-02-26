@@ -47,3 +47,23 @@ func (c *Client) BatchGetJobsByVideoIds(ctx context.Context, videoIDs []string) 
 	}
 	return resp.Msg.Jobs, nil
 }
+
+// BatchGetBidStatesByBidder returns bid state keyed by job_id for a bidder.
+func (c *Client) BatchGetBidStatesByBidder(ctx context.Context, jobIDs []string, bidderID string) (map[string]*jobv1.BidStateByJob, error) {
+	if len(jobIDs) == 0 || bidderID == "" {
+		return map[string]*jobv1.BidStateByJob{}, nil
+	}
+	req := connect.NewRequest(&jobv1.BatchGetBidStatesByBidderRequest{
+		JobIds:   jobIDs,
+		BidderId: bidderID,
+	})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.BatchGetBidStatesByBidder(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalJobService BatchGetBidStatesByBidder: %w", err)
+	}
+	if resp.Msg == nil || resp.Msg.BidStates == nil {
+		return map[string]*jobv1.BidStateByJob{}, nil
+	}
+	return resp.Msg.BidStates, nil
+}

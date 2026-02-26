@@ -552,18 +552,21 @@ func jobSummaryToProto(j *models.JobSummary) *feedv1.JobSummary {
 		return nil
 	}
 	return &feedv1.JobSummary{
-		JobId:        j.JobID,
-		Title:        j.Title,
-		Tags:         j.Tags,
-		BudgetMin:    j.BudgetMin,
-		BudgetMax:    j.BudgetMax,
-		Currency:     j.Currency,
-		JobStatus:    j.JobStatus,
-		BidCount:     j.BidCount,
-		JobType:      j.JobType,
-		LocationName: j.LocationName,
-		Deadline:     j.Deadline,
-		Urgency:      j.Urgency,
+		JobId:          j.JobID,
+		Title:          j.Title,
+		Tags:           j.Tags,
+		EstimatedPrice: j.EstimatedPrice,
+		AcceptedPrice:  j.AcceptedPrice,
+		Currency:       j.Currency,
+		JobStatus:      j.JobStatus,
+		BidCount:       j.BidCount,
+		JobType:        j.JobType,
+		LocationName:   j.LocationName,
+		Deadline:       j.Deadline,
+		Urgency:        j.Urgency,
+		HasBid:         j.HasBid,
+		MyBidId:        j.MyBidID,
+		CanBid:         j.CanBid,
 	}
 }
 
