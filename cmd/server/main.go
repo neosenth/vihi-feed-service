@@ -73,13 +73,13 @@ func main() {
 	locationRepo := repository.NewLocationRepository(db)
 	videoScoreRepo := repository.NewVideoScoreRepository(db)
 
-	// Initialize consumers (same pattern as media-service: Start() no arg, defer Stop())
-	eventsConsumer := consumer.NewEventsConsumer(&cfg.Kafka, videoScoreRepo, feedRepo)
-	eventsConsumer.Start()
-	defer eventsConsumer.Stop()
-
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
+
+	// Initialize consumers (same pattern as media-service: Start() no arg, defer Stop())
+	eventsConsumer := consumer.NewEventsConsumer(&cfg.Kafka, videoScoreRepo, feedRepo, feedCache)
+	eventsConsumer.Start()
+	defer eventsConsumer.Stop()
 
 	// Initialize ML client
 	mlClient := mlclient.NewClient(&cfg.FeedML)

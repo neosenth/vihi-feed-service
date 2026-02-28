@@ -122,6 +122,12 @@ func (c *FeedCache) InvalidateAllFeeds(ctx context.Context, userID uuid.UUID) er
 	return c.scanDelete(ctx, pattern)
 }
 
+// InvalidateAllFeedCaches removes all cached user feeds globally.
+func (c *FeedCache) InvalidateAllFeedCaches(ctx context.Context) error {
+	pattern := c.formatKey(fmt.Sprintf("%s*", keyPrefixFeed))
+	return c.scanDelete(ctx, pattern)
+}
+
 // Trending cache methods
 
 // GetTrending retrieves cached trending videos

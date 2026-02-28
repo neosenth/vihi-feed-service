@@ -311,4 +311,5 @@ const (
 	EventTypeViewStarted     = "interaction.view.started"
 	EventTypeViewCompleted   = "interaction.view.completed"
 	EventTypeVideoCreated    = "video.upload.completed"
+	EventTypeVideoDeleted    = "video.deleted"
 )

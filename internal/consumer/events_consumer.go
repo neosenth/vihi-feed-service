@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
@@ -23,13 +24,25 @@ type topicReader struct {
 	topic  string
 }
 
+// videoScoreUpdater is the minimal counter/projection contract needed by the consumer.
+type videoScoreUpdater interface {
+	IncrementLikeCount(ctx context.Context, videoID uuid.UUID, delta int) error
+	IncrementViewCount(ctx context.Context, videoID uuid.UUID) error
+	IncrementCommentCount(ctx context.Context, videoID uuid.UUID, delta int) error
+	IncrementShareCount(ctx context.Context, videoID uuid.UUID, delta int) error
+	IncrementBookmarkCount(ctx context.Context, videoID uuid.UUID, delta int) error
+	UpsertVideoScore(ctx context.Context, score *models.VideoScore) error
+	DeleteVideoProjection(ctx context.Context, videoID uuid.UUID) error
+}
+
 // EventsConsumer consumes CloudEvents from Kafka using one reader per topic
 // (same pattern as media-service and notification-service) to avoid GroupTopics
 // I/O timeouts in K8s/Cilium. Uses kafka-go v0.4.50.
 type EventsConsumer struct {
 	readers        []topicReader
-	videoScoreRepo *repository.VideoScoreRepository
+	videoScoreRepo videoScoreUpdater
 	feedRepo       *repository.FeedRepository
+	feedCache      *cache.FeedCache
 	cfg            *config.KafkaConfig
 	stopChan       chan struct{}
 	dialer         *kafka.Dialer
@@ -42,6 +55,7 @@ func NewEventsConsumer(
 	cfg *config.KafkaConfig,
 	videoScoreRepo *repository.VideoScoreRepository,
 	feedRepo *repository.FeedRepository,
+	feedCache *cache.FeedCache,
 ) *EventsConsumer {
 	// Dialer optimized for Cilium eBPF and K8s (same as media-service)
 	dialer := &kafka.Dialer{
@@ -56,6 +70,7 @@ func NewEventsConsumer(
 		readers:        make([]topicReader, 0, len(topics)),
 		videoScoreRepo: videoScoreRepo,
 		feedRepo:       feedRepo,
+		feedCache:      feedCache,
 		cfg:            cfg,
 		stopChan:       make(chan struct{}),
 		dialer:         dialer,
@@ -260,6 +275,8 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, msg kafka.Message
 		return c.handleBookmarkEvent(ctx, ce.Type, ce.Data)
 	case models.EventTypeVideoCreated:
 		return c.handleVideoCreatedEvent(ctx, ce.Data)
+	case models.EventTypeVideoDeleted:
+		return c.handleVideoDeletedEvent(ctx, ce.Data)
 	default:
 		// Silently ignore unknown events
 		return nil
@@ -308,7 +325,8 @@ func (c *EventsConsumer) handleViewEvent(ctx context.Context, data json.RawMessa
 
 func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
-		VideoID string `json:"video_id"`
+		VideoID    string `json:"video_id"`
+		CountDelta *int64 `json:"count_delta,omitempty"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
@@ -320,7 +338,9 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType strin
 	}
 
 	delta := 1
-	if eventType == models.EventTypeCommentDeleted {
+	if event.CountDelta != nil {
+		delta = int(*event.CountDelta)
+	} else if eventType == models.EventTypeCommentDeleted {
 		delta = -1
 	}
 
@@ -401,4 +421,32 @@ func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.
 	}
 
 	return c.videoScoreRepo.UpsertVideoScore(ctx, score)
+}
+
+func (c *EventsConsumer) handleVideoDeletedEvent(ctx context.Context, data json.RawMessage) error {
+	var event struct {
+		VideoID string `json:"video_id"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		return err
+	}
+	videoID, err := uuid.Parse(event.VideoID)
+	if err != nil {
+		return err
+	}
+	if err := c.feedRepo.DeleteVideoFromFeeds(ctx, videoID); err != nil {
+		return err
+	}
+	if err := c.videoScoreRepo.DeleteVideoProjection(ctx, videoID); err != nil {
+		return err
+	}
+	if c.feedCache != nil {
+		if err := c.feedCache.InvalidateTrending(ctx, "", ""); err != nil {
+			log.Printf("Failed to invalidate trending cache on video delete %s: %v", videoID, err)
+		}
+		if err := c.feedCache.InvalidateAllFeedCaches(ctx); err != nil {
+			log.Printf("Failed to invalidate feed caches on video delete %s: %v", videoID, err)
+		}
+	}
+	return nil
 }

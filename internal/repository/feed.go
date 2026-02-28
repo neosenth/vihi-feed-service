@@ -103,6 +103,20 @@ func (r *FeedRepository) DeleteExpiredFeeds(ctx context.Context) (int64, error) 
 	return result.RowsAffected()
 }
 
+// DeleteVideoFromFeeds removes a deleted video from user feed and seen snapshots.
+func (r *FeedRepository) DeleteVideoFromFeeds(ctx context.Context, videoID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM user_feeds WHERE video_id = $1`, videoID); err != nil {
+		return err
+	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM seen_videos WHERE video_id = $1`, videoID); err != nil {
+		return err
+	}
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM trending_videos WHERE video_id = $1`, videoID); err != nil {
+		return err
+	}
+	return nil
+}
+
 // MarkVideoSeen marks a video as seen by a user
 func (r *FeedRepository) MarkVideoSeen(ctx context.Context, seen *models.SeenVideo) error {
 	query := `

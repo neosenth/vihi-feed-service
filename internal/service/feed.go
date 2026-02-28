@@ -847,7 +847,8 @@ func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID
 					summary.HasBid = state.HasBid
 					summary.MyBidID = state.BidId
 				}
-				summary.CanBid = !summary.HasBid
+				isOpen := job.Status == jobv1.JobStatus_JOB_STATUS_OPEN
+				summary.CanBid = isOpen && !summary.HasBid
 			}
 			videos[i].JobSummary = summary
 		}

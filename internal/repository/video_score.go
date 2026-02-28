@@ -296,3 +296,9 @@ func (r *VideoScoreRepository) GetVideosByCreators(ctx context.Context, creatorI
 	err = r.db.SelectContext(ctx, &scores, query, args...)
 	return scores, err
 }
+
+// DeleteVideoProjection removes a video's projection row from video_scores.
+func (r *VideoScoreRepository) DeleteVideoProjection(ctx context.Context, videoID uuid.UUID) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM video_scores WHERE video_id = $1`, videoID)
+	return err
+}
