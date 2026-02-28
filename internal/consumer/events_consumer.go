@@ -29,6 +29,7 @@ type videoScoreUpdater interface {
 	IncrementLikeCount(ctx context.Context, videoID uuid.UUID, delta int) error
 	IncrementViewCount(ctx context.Context, videoID uuid.UUID) error
 	IncrementCommentCount(ctx context.Context, videoID uuid.UUID, delta int) error
+	SetCommentCount(ctx context.Context, videoID uuid.UUID, count int64) error
 	IncrementShareCount(ctx context.Context, videoID uuid.UUID, delta int) error
 	IncrementBookmarkCount(ctx context.Context, videoID uuid.UUID, delta int) error
 	UpsertVideoScore(ctx context.Context, score *models.VideoScore) error
@@ -325,8 +326,9 @@ func (c *EventsConsumer) handleViewEvent(ctx context.Context, data json.RawMessa
 
 func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
-		VideoID    string `json:"video_id"`
-		CountDelta *int64 `json:"count_delta,omitempty"`
+		VideoID      string `json:"video_id"`
+		CommentCount *int64 `json:"comment_count,omitempty"`
+		CountDelta   *int64 `json:"count_delta,omitempty"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
@@ -337,13 +339,15 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType strin
 		return err
 	}
 
+	if event.CommentCount != nil {
+		return c.videoScoreRepo.SetCommentCount(ctx, videoID, *event.CommentCount)
+	}
 	delta := 1
 	if event.CountDelta != nil {
 		delta = int(*event.CountDelta)
 	} else if eventType == models.EventTypeCommentDeleted {
 		delta = -1
 	}
-
 	return c.videoScoreRepo.IncrementCommentCount(ctx, videoID, delta)
 }
 

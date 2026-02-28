@@ -167,6 +167,19 @@ func (r *VideoScoreRepository) IncrementCommentCount(ctx context.Context, videoI
 	return err
 }
 
+// SetCommentCount sets comment_count to an authoritative absolute value.
+func (r *VideoScoreRepository) SetCommentCount(ctx context.Context, videoID uuid.UUID, count int64) error {
+	query := `
+		INSERT INTO video_scores (video_id, comment_count)
+		VALUES ($1, GREATEST(0, $2))
+		ON CONFLICT (video_id) DO UPDATE SET
+			comment_count = GREATEST(0, EXCLUDED.comment_count),
+			updated_at = NOW()
+	`
+	_, err := r.db.ExecContext(ctx, query, videoID, count)
+	return err
+}
+
 // IncrementShareCount increments or decrements the share count for a video.
 func (r *VideoScoreRepository) IncrementShareCount(ctx context.Context, videoID uuid.UUID, delta int) error {
 	query := `
