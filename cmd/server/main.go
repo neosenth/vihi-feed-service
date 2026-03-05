@@ -77,7 +77,7 @@ func main() {
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
 
 	// Initialize consumers (same pattern as media-service: Start() no arg, defer Stop())
-	eventsConsumer := consumer.NewEventsConsumer(&cfg.Kafka, videoScoreRepo, feedRepo, feedCache)
+	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, videoScoreRepo, feedRepo, feedCache)
 	eventsConsumer.Start()
 	defer eventsConsumer.Stop()
 

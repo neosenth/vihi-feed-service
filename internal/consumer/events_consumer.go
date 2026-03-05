@@ -3,9 +3,8 @@ package consumer
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"log"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -15,13 +14,13 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"github.com/google/uuid"
-	"github.com/segmentio/kafka-go"
+	"github.com/nats-io/nats.go"
 )
 
-// topicReader pairs a kafka.Reader with its topic name for logging and lifecycle.
-type topicReader struct {
-	reader *kafka.Reader
-	topic  string
+type subjectSubscription struct {
+	sub     *nats.Subscription
+	subject string
+	durable string
 }
 
 // videoScoreUpdater is the minimal counter/projection contract needed by the consumer.
@@ -36,230 +35,149 @@ type videoScoreUpdater interface {
 	DeleteVideoProjection(ctx context.Context, videoID uuid.UUID) error
 }
 
-// EventsConsumer consumes CloudEvents from Kafka using one reader per topic
-// (same pattern as media-service and notification-service) to avoid GroupTopics
-// I/O timeouts in K8s/Cilium. Uses kafka-go v0.4.50.
+// EventsConsumer consumes CloudEvents from JetStream using one pull subscription per subject.
 type EventsConsumer struct {
-	readers        []topicReader
+	nc             *nats.Conn
+	js             nats.JetStreamContext
+	subs           []subjectSubscription
 	videoScoreRepo videoScoreUpdater
 	feedRepo       *repository.FeedRepository
 	feedCache      *cache.FeedCache
-	cfg            *config.KafkaConfig
+	cfg            *config.NATSConfig
 	stopChan       chan struct{}
-	dialer         *kafka.Dialer
 	mu             sync.RWMutex
 	stopped        bool
 }
 
-// NewEventsConsumer creates a new events consumer with one reader per topic.
+// NewEventsConsumer creates a new events consumer with one reader per subject.
 func NewEventsConsumer(
-	cfg *config.KafkaConfig,
+	cfg *config.NATSConfig,
 	videoScoreRepo *repository.VideoScoreRepository,
 	feedRepo *repository.FeedRepository,
 	feedCache *cache.FeedCache,
 ) *EventsConsumer {
-	// Dialer optimized for Cilium eBPF and K8s (same as media-service)
-	dialer := &kafka.Dialer{
-		ClientID:  "vihi-feed-service-consumer",
-		Timeout:   30 * time.Second,
-		KeepAlive: 10 * time.Second,
-		DualStack: true,
-	}
-
-	topics := []string{cfg.TopicEvents, cfg.TopicVideoLifecycle}
 	c := &EventsConsumer{
-		readers:        make([]topicReader, 0, len(topics)),
+		subs:           make([]subjectSubscription, 0, 2),
 		videoScoreRepo: videoScoreRepo,
 		feedRepo:       feedRepo,
 		feedCache:      feedCache,
 		cfg:            cfg,
 		stopChan:       make(chan struct{}),
-		dialer:         dialer,
+	}
+	if len(cfg.Servers) == 0 || strings.TrimSpace(strings.Join(cfg.Servers, ",")) == "" || strings.TrimSpace(cfg.AuthToken) == "" {
+		log.Printf("JetStream disabled: NATS_SERVERS/NATS_AUTH_TOKEN not configured")
+		return c
 	}
 
-	for _, topic := range topics {
-		c.readers = append(c.readers, topicReader{
-			reader: c.newReader(topic),
-			topic:  topic,
-		})
+	nc, err := nats.Connect(strings.Join(cfg.Servers, ","), nats.Token(cfg.AuthToken), nats.Name("vihi-feed-service-consumer"))
+	if err != nil {
+		log.Printf("Failed to connect NATS: %v", err)
+		return c
+	}
+	js, err := nc.JetStream()
+	if err != nil {
+		log.Printf("Failed to create JetStream context: %v", err)
+		nc.Close()
+		return c
+	}
+	c.nc = nc
+	c.js = js
+
+	subjects := []string{cfg.SubjectEvents, cfg.SubjectVideoLifecycle}
+	for _, subject := range subjects {
+		stream, err := streamForSubject(subject)
+		if err != nil {
+			log.Printf("Skipping subject %s: %v", subject, err)
+			continue
+		}
+		durable := deriveDurableName(cfg.Durable, subject)
+		sub, err := js.PullSubscribe(
+			subject,
+			durable,
+			nats.BindStream(stream),
+			nats.ManualAck(),
+			nats.AckExplicit(),
+			nats.AckWait(30*time.Second),
+			nats.MaxDeliver(5),
+		)
+		if err != nil {
+			log.Printf("Failed to subscribe subject=%s durable=%s: %v", subject, durable, err)
+			continue
+		}
+		c.subs = append(c.subs, subjectSubscription{sub: sub, subject: subject, durable: durable})
 	}
 
 	return c
 }
 
-// Start starts one goroutine per topic reader (same pattern as notification-service).
+// Start starts one goroutine per subscription.
 func (c *EventsConsumer) Start() {
-	for i, tr := range c.readers {
-		tr := tr
-		readerIdx := i
-		log.Printf("Starting events consumer for topic: %s", tr.topic)
-		go c.consumeTopic(readerIdx, tr.topic)
+	for _, sub := range c.subs {
+		sub := sub
+		log.Printf("Starting events consumer for subject: %s durable: %s", sub.subject, sub.durable)
+		go c.consumeSubject(sub)
 	}
 }
 
-// Stop stops all consumers: close stopChan then close each reader.
+// Stop stops all consumers and closes NATS connection.
 func (c *EventsConsumer) Stop() error {
 	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return nil
+	}
 	c.stopped = true
-	readers := make([]topicReader, len(c.readers))
-	copy(readers, c.readers)
+	subs := make([]subjectSubscription, len(c.subs))
+	copy(subs, c.subs)
 	c.mu.Unlock()
 
 	close(c.stopChan)
-	for _, tr := range readers {
-		if err := tr.reader.Close(); err != nil {
-			log.Printf("Error closing kafka reader for topic %s: %v", tr.topic, err)
+	for _, sub := range subs {
+		if sub.sub != nil {
+			_ = sub.sub.Drain()
 		}
+	}
+	if c.nc != nil {
+		c.nc.Close()
 	}
 	log.Printf("Stopped events consumer")
 	return nil
 }
 
-// consumeTopic is the main loop for one reader (one topic).
-func (c *EventsConsumer) consumeTopic(readerIdx int, topic string) {
-	resetBackoff := 2 * time.Second
-
+func (c *EventsConsumer) consumeSubject(ss subjectSubscription) {
 	for {
 		select {
 		case <-c.stopChan:
 			return
 		default:
-			reader := c.getReader(readerIdx)
-			if reader == nil {
-				time.Sleep(resetBackoff)
+			msgs, err := ss.sub.Fetch(1, nats.MaxWait(2*time.Second))
+			if err != nil {
+				if err == nats.ErrTimeout {
+					continue
+				}
+				log.Printf("Fetch failed subject=%s durable=%s: %v", ss.subject, ss.durable, err)
+				time.Sleep(1 * time.Second)
 				continue
 			}
-
-			shouldReset := c.readMessage(reader, topic)
-			if !shouldReset {
-				resetBackoff = 2 * time.Second
-				continue
-			}
-
-			if err := c.resetReader(readerIdx, topic); err != nil {
-				log.Printf("Failed to recreate kafka reader for topic %s: %v", topic, err)
-			}
-			time.Sleep(resetBackoff)
-			if resetBackoff < 30*time.Second {
-				resetBackoff *= 2
-				if resetBackoff > 30*time.Second {
-					resetBackoff = 30 * time.Second
+			for _, msg := range msgs {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				err := c.handleCloudEvent(ctx, msg.Data)
+				cancel()
+				if err != nil {
+					log.Printf("Error handling cloud event from subject %s: %v", ss.subject, err)
+					continue
+				}
+				if err := msg.Ack(); err != nil {
+					log.Printf("Ack failed subject=%s: %v", ss.subject, err)
 				}
 			}
 		}
 	}
 }
 
-// readMessage fetches one message, handles it, and commits. Uses a 30s fetch timeout
-// to tolerate K8s/Cilium latency; treats I/O timeout and context deadline as retriable.
-func (c *EventsConsumer) readMessage(reader *kafka.Reader, topic string) (shouldReset bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	msg, err := reader.FetchMessage(ctx)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return false
-		}
-		// I/O timeout and other network errors: log and back off (reader will reconnect)
-		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			log.Printf("Kafka read timeout on topic %s (retrying in 2s): %v", topic, err)
-		} else if shouldRecreateReader(err) {
-			log.Printf("Kafka reader entered unhealthy state for topic %s; recreating reader: %v", topic, err)
-			return true
-		} else {
-			log.Printf("Failed to fetch message from %s (retrying in 2s): %v", topic, err)
-		}
-		time.Sleep(2 * time.Second)
-		return false
-	}
-
-	if err := c.handleCloudEvent(ctx, msg); err != nil {
-		log.Printf("Error handling cloud event from topic %s: %v", msg.Topic, err)
-		time.Sleep(500 * time.Millisecond)
-		return false
-	}
-
-	if err := reader.CommitMessages(ctx, msg); err != nil {
-		log.Printf("Error committing message from %s: %v", topic, err)
-	}
-	return false
-}
-
-func (c *EventsConsumer) newReader(topic string) *kafka.Reader {
-	return kafka.NewReader(kafka.ReaderConfig{
-		Brokers:     c.cfg.Brokers,
-		GroupID:     c.cfg.ConsumerGroup,
-		Topic:       topic,
-		StartOffset: kafka.FirstOffset,
-		Dialer:      c.dialer,
-
-		MaxWait:          500 * time.Millisecond,
-		ReadBatchTimeout: 10 * time.Second,
-
-		SessionTimeout:    30 * time.Second,
-		RebalanceTimeout:  30 * time.Second,
-		HeartbeatInterval: 3 * time.Second,
-
-		MinBytes:       1,
-		MaxBytes:       10e6,
-		CommitInterval: 1 * time.Second,
-
-		Logger:      nil,
-		ErrorLogger: log.New(log.Writer(), "[kafka-go-error] ", log.LstdFlags),
-	})
-}
-
-func (c *EventsConsumer) getReader(readerIdx int) *kafka.Reader {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	if readerIdx < 0 || readerIdx >= len(c.readers) {
-		return nil
-	}
-	return c.readers[readerIdx].reader
-}
-
-func (c *EventsConsumer) resetReader(readerIdx int, topic string) error {
-	newReader := c.newReader(topic)
-
-	c.mu.Lock()
-	if c.stopped {
-		c.mu.Unlock()
-		_ = newReader.Close()
-		return errors.New("consumer already stopped")
-	}
-	if readerIdx < 0 || readerIdx >= len(c.readers) {
-		c.mu.Unlock()
-		_ = newReader.Close()
-		return errors.New("invalid reader index")
-	}
-	oldReader := c.readers[readerIdx].reader
-	c.readers[readerIdx].reader = newReader
-	c.mu.Unlock()
-
-	if oldReader != nil {
-		if err := oldReader.Close(); err != nil {
-			log.Printf("Error closing stale kafka reader for topic %s: %v", topic, err)
-		}
-	}
-
-	log.Printf("Recreated kafka reader for topic %s", topic)
-	return nil
-}
-
-func shouldRecreateReader(err error) bool {
-	errMsg := strings.ToLower(err.Error())
-	return strings.Contains(errMsg, "failed to open connection to :0") ||
-		strings.Contains(errMsg, "connect: connection refused") ||
-		strings.Contains(errMsg, "not leader for partition") ||
-		strings.Contains(errMsg, "unexpected eof") ||
-		strings.Contains(errMsg, "failed to dial")
-}
-
-func (c *EventsConsumer) handleCloudEvent(ctx context.Context, msg kafka.Message) error {
+func (c *EventsConsumer) handleCloudEvent(ctx context.Context, payload []byte) error {
 	var ce models.CloudEventEnvelope
-	if err := json.Unmarshal(msg.Value, &ce); err != nil {
+	if err := json.Unmarshal(payload, &ce); err != nil {
 		return err
 	}
 
@@ -281,6 +199,36 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, msg kafka.Message
 	default:
 		// Silently ignore unknown events
 		return nil
+	}
+}
+
+func deriveDurableName(base, subject string) string {
+	switch subject {
+	case "vihi.user.events.v1":
+		return base + "-user"
+	case "vihi.chat.events.v1":
+		return base + "-chat"
+	case "vihi.job.events.v1":
+		return base + "-job"
+	default:
+		return base
+	}
+}
+
+func streamForSubject(subject string) (string, error) {
+	switch subject {
+	case "vihi.interaction.engagement.events.v1":
+		return "INTERACTION_EVENTS", nil
+	case "vihi.video.lifecycle.events.v1", "vihi.video.processing.events.v1":
+		return "VIDEO_EVENTS", nil
+	case "vihi.user.events.v1", "vihi.chat.events.v1":
+		return "USER_CHAT_EVENTS", nil
+	case "vihi.job.events.v1", "vihi.share.events.v1":
+		return "JOB_SHARE_EVENTS", nil
+	case "vihi.notification.email.commands.v1", "vihi.notification.sms.commands.v1", "vihi.notification.push.commands.v1":
+		return "NOTIFICATION_COMMANDS", nil
+	default:
+		return "", fmt.Errorf("unknown stream for subject %q", subject)
 	}
 }
 

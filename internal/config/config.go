@@ -14,7 +14,7 @@ type Config struct {
 	Service     ServiceConfig
 	Database    DatabaseConfig
 	Redis       RedisConfig
-	Kafka       KafkaConfig
+	NATS        NATSConfig
 	FeedML      FeedMLConfig
 	Feed        FeedSettings
 	Interaction InteractionConfig
@@ -90,12 +90,13 @@ type RedisConfig struct {
 	KeyPrefix        string
 }
 
-// KafkaConfig holds Kafka settings
-type KafkaConfig struct {
-	Brokers             []string
-	ConsumerGroup       string
-	TopicEvents         string
-	TopicVideoLifecycle string
+// NATSConfig holds NATS settings
+type NATSConfig struct {
+	Servers             []string
+	AuthToken           string
+	Durable             string
+	SubjectEvents         string
+	SubjectVideoLifecycle string
 }
 
 // FeedMLConfig holds ML service connection settings
@@ -183,11 +184,12 @@ func Load() (*Config, error) {
 			MinIdleConns:     getEnvAsIntOrDefault("REDIS_MIN_IDLE_CONNS", 2),
 			KeyPrefix:        getEnvOrDefault("REDIS_KEY_PREFIX", ""),
 		},
-		Kafka: KafkaConfig{
-			Brokers:             getEnvSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			ConsumerGroup:       getEnvOrDefault("KAFKA_CONSUMER_GROUP", "feed-service-group"),
-			TopicEvents:         getEnvOrDefault("KAFKA_TOPIC_EVENTS", "vihi.interaction.engagement.events.v1"),
-			TopicVideoLifecycle: getEnvOrDefault("KAFKA_TOPIC_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
+		NATS: NATSConfig{
+			Servers:             getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
+			AuthToken:           getEnvOrDefault("NATS_AUTH_TOKEN", ""),
+			Durable:             getEnvOrDefault("NATS_DURABLE", "feed-service-group"),
+			SubjectEvents:         getEnvOrDefault("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1"),
+			SubjectVideoLifecycle: getEnvOrDefault("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
 		},
 		FeedML: FeedMLConfig{
 			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),
@@ -272,17 +274,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("REDIS_MASTER_NAME is required in sentinel mode")
 		}
 	}
-	if len(c.Kafka.Brokers) == 0 || strings.TrimSpace(c.Kafka.Brokers[0]) == "" {
-		return fmt.Errorf("KAFKA_BROKERS is required")
+	if len(c.NATS.Servers) == 0 || strings.TrimSpace(c.NATS.Servers[0]) == "" {
+		return fmt.Errorf("NATS_SERVERS is required")
 	}
-	if c.Kafka.TopicEvents == "" {
-		return fmt.Errorf("KAFKA_TOPIC_EVENTS is required")
+	if strings.TrimSpace(c.NATS.AuthToken) == "" {
+		return fmt.Errorf("NATS_AUTH_TOKEN is required")
 	}
-	if c.Kafka.TopicVideoLifecycle == "" {
-		return fmt.Errorf("KAFKA_TOPIC_VIDEO_LIFECYCLE is required")
+	if c.NATS.SubjectEvents == "" {
+		return fmt.Errorf("NATS_SUBJECT_EVENTS is required")
 	}
-	if c.Kafka.ConsumerGroup == "" {
-		return fmt.Errorf("KAFKA_CONSUMER_GROUP is required")
+	if c.NATS.SubjectVideoLifecycle == "" {
+		return fmt.Errorf("NATS_SUBJECT_VIDEO_LIFECYCLE is required")
+	}
+	if c.NATS.Durable == "" {
+		return fmt.Errorf("NATS_DURABLE is required")
 	}
 	if c.Feed.ProjectionFallbackQueueMax < 100 {
 		return fmt.Errorf("FEED_PROJECTION_FALLBACK_QUEUE_MAX must be >= 100")
