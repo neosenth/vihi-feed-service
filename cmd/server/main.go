@@ -76,7 +76,7 @@ func main() {
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
 
-	// Initialize consumers (same pattern as media-service: Start() no arg, defer Stop())
+	// Initialize consumers (same pattern as vihi-video-worker: Start() no arg, defer Stop())
 	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, videoScoreRepo, feedRepo, feedCache)
 	eventsConsumer.Start()
 	defer eventsConsumer.Stop()
@@ -219,7 +219,7 @@ func main() {
 	<-quit
 
 	log.Println("Shutting down service...")
-	// Consumer is stopped by defer when main returns (same as media-service)
+	// Consumer is stopped by defer when main returns (same as vihi-video-worker)
 
 	// Graceful shutdown with timeout
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
