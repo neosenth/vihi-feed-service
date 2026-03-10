@@ -206,9 +206,7 @@ type JobSummary struct {
 type VideoSummary struct {
 	HlsUrl       string
 	ThumbnailUrl string
-	VttUrl       string
 	Caption      string
-	PreviewUrl   string
 }
 
 // CreatorSummary represents compact creator info

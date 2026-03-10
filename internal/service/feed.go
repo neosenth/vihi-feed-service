@@ -801,9 +801,7 @@ func (s *FeedService) enrichWithVideoSummary(ctx context.Context, videos []model
 			videos[i].VideoSummary = &models.VideoSummary{
 				HlsUrl:       info.HlsUrl,
 				ThumbnailUrl: info.ThumbnailUrl,
-				VttUrl:       info.VttUrl,
 				Caption:      info.Caption,
-				PreviewUrl:   info.PreviewUrl,
 			}
 		}
 	}
@@ -916,9 +914,7 @@ func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UU
 		VideoSummary: &models.VideoSummary{
 			HlsUrl:       info.HlsUrl,
 			ThumbnailUrl: info.ThumbnailUrl,
-			VttUrl:       info.VttUrl,
 			Caption:      info.Caption,
-			PreviewUrl:   info.PreviewUrl,
 		},
 	}
 	score, _ := s.videoScoreRepo.GetVideoScore(ctx, videoID)

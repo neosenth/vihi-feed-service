@@ -508,14 +508,8 @@ func feedVideosToProto(videos []models.FeedVideo) []*feedv1.FeedVideo {
 			if v.VideoSummary.ThumbnailUrl != "" {
 				result[i].ThumbnailUrl = &v.VideoSummary.ThumbnailUrl
 			}
-			if v.VideoSummary.VttUrl != "" {
-				result[i].VttUrl = &v.VideoSummary.VttUrl
-			}
 			if v.VideoSummary.Caption != "" {
 				result[i].Caption = &v.VideoSummary.Caption
-			}
-			if v.VideoSummary.PreviewUrl != "" {
-				result[i].PreviewUrl = &v.VideoSummary.PreviewUrl
 			}
 		}
 		if v.FeedReason != nil {
