@@ -532,6 +532,120 @@ func (s *FeedService) SearchVideos(ctx context.Context, userID uuid.UUID, query 
 	return out, total, nil
 }
 
+// GetBookmarkFeed returns FeedVideos for the user's bookmarks (Saved tab).
+func (s *FeedService) GetBookmarkFeed(ctx context.Context, userID uuid.UUID, page, pageSize int, collectionID *string) ([]models.FeedVideo, int64, error) {
+	if s.interactionClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	var collID *uuid.UUID
+	if collectionID != nil && strings.TrimSpace(*collectionID) != "" {
+		parsed, err := uuid.Parse(*collectionID)
+		if err != nil {
+			return nil, 0, errutil.ErrInvalidInput
+		}
+		collID = &parsed
+	}
+	items, total, err := s.interactionClient.GetUserBookmarks(ctx, userID, collID, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(items) == 0 {
+		return nil, total, nil
+	}
+	videoIDs := make([]uuid.UUID, len(items))
+	for i, item := range items {
+		videoIDs[i] = item.VideoID
+	}
+	requester := &userID
+	out, err := s.batchGetFeedVideosByVideoIDs(ctx, videoIDs, requester)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// GetJobPostedFeed returns FeedVideos for jobs posted by creatorID (Jobs Posted tab).
+func (s *FeedService) GetJobPostedFeed(ctx context.Context, creatorID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedVideo, int64, error) {
+	if s.jobClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	jobs, total, err := s.jobClient.ListMyPostedJobs(ctx, creatorID, statusFilter, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(jobs) == 0 {
+		return nil, total, nil
+	}
+	videoIDs := make([]uuid.UUID, 0, len(jobs))
+	for _, j := range jobs {
+		if j == nil || j.VideoId == "" {
+			continue
+		}
+		videoID, err := uuid.Parse(j.VideoId)
+		if err != nil {
+			continue
+		}
+		videoIDs = append(videoIDs, videoID)
+	}
+	if len(videoIDs) == 0 {
+		return nil, total, nil
+	}
+	requester := &requestingUserID
+	out, err := s.batchGetFeedVideosByVideoIDs(ctx, videoIDs, requester)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// GetJobDoneFeed returns FeedVideos for jobs completed by userID as worker (Jobs Done tab).
+func (s *FeedService) GetJobDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedVideo, int64, error) {
+	if s.jobClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	orders, total, err := s.jobClient.ListMyOrders(ctx, userID, statusFilter, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(orders) == 0 {
+		return nil, total, nil
+	}
+	jobIDs := make([]string, 0, len(orders))
+	for _, o := range orders {
+		if o != nil && o.JobId != "" {
+			jobIDs = append(jobIDs, o.JobId)
+		}
+	}
+	if len(jobIDs) == 0 {
+		return nil, total, nil
+	}
+	jobsMap, err := s.jobClient.BatchGetJobsByJobIds(ctx, jobIDs)
+	if err != nil {
+		return nil, 0, err
+	}
+	videoIDs := make([]uuid.UUID, 0, len(jobIDs))
+	for _, jobID := range jobIDs {
+		j := jobsMap[jobID]
+		if j == nil || j.VideoId == "" {
+			continue
+		}
+		videoID, err := uuid.Parse(j.VideoId)
+		if err != nil {
+			continue
+		}
+		videoIDs = append(videoIDs, videoID)
+	}
+	if len(videoIDs) == 0 {
+		return nil, total, nil
+	}
+	requester := &requestingUserID
+	out, err := s.batchGetFeedVideosByVideoIDs(ctx, videoIDs, requester)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
 // SearchHashtags returns hashtags matching the query (delegates to InternalVideoService).
 func (s *FeedService) SearchHashtags(ctx context.Context, query string, limit int32) ([]*videov1.Hashtag, error) {
 	if s.videoClient == nil {
@@ -893,6 +1007,71 @@ type SharePreviewOutput struct {
 	ShareCount       int64
 	IsJob            bool
 	Job              *models.JobSummary
+}
+
+// batchGetFeedVideosByVideoIDs builds FeedVideo payloads for multiple video IDs using batched RPCs.
+// Preserves input order; skips videos that are not public/ready (no BatchGetPlaybackURLs entry).
+// Use this instead of calling GetFeedVideoByVideoID in a loop to avoid N+1 queries.
+func (s *FeedService) batchGetFeedVideosByVideoIDs(ctx context.Context, videoIDs []uuid.UUID, requestingUserID *uuid.UUID) ([]models.FeedVideo, error) {
+	if s.videoClient == nil || len(videoIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(videoIDs))
+	for i, id := range videoIDs {
+		ids[i] = id.String()
+	}
+	playbackMap, err := s.videoClient.BatchGetPlaybackURLs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(playbackMap) == 0 {
+		return nil, nil
+	}
+	// Filter to only videos with playback info
+	readyIDs := make([]uuid.UUID, 0, len(videoIDs))
+	for _, id := range videoIDs {
+		if playbackMap[id.String()] != nil {
+			readyIDs = append(readyIDs, id)
+		}
+	}
+	if len(readyIDs) == 0 {
+		return nil, nil
+	}
+	scores, _ := s.videoScoreRepo.GetVideoScores(ctx, readyIDs)
+	out := make([]models.FeedVideo, 0, len(readyIDs))
+	for _, id := range readyIDs {
+		info := playbackMap[id.String()]
+		if info == nil {
+			continue
+		}
+		fv := models.FeedVideo{
+			VideoID: id,
+			VideoSummary: &models.VideoSummary{
+				HlsUrl:       info.HlsUrl,
+				ThumbnailUrl: info.ThumbnailUrl,
+				Caption:      info.Caption,
+			},
+		}
+		if score := scores[id]; score != nil {
+			fv.CreatorID = score.CreatorID
+			fv.ViewCount = score.ViewCount
+			fv.LikeCount = score.LikeCount
+			fv.CommentCount = score.CommentCount
+			fv.ShareCount = score.ShareCount
+			fv.BookmarkCount = score.BookmarkCount
+			fv.CreatedAt = score.CreatedAt
+			fv.PublishedAt = score.CreatedAt
+		}
+		out = append(out, fv)
+	}
+	userID := uuid.Nil
+	if requestingUserID != nil {
+		userID = *requestingUserID
+	}
+	s.enrichWithCreator(ctx, out)
+	s.enrichWithJobSummary(ctx, userID, out)
+	s.enrichWithInteractionState(ctx, userID, out)
+	return out, nil
 }
 
 // GetFeedVideoByVideoID builds a canonical FeedVideo payload for a single video_id.

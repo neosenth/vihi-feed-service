@@ -7,6 +7,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	interactionv1 "git.xsenth.com/neosenth/vihi-gen-go/interaction/v1"
 	"git.xsenth.com/neosenth/vihi-gen-go/interaction/v1/interactionv1connect"
 )
@@ -106,4 +107,50 @@ func (c *Client) GetVideoEngagementStats(ctx context.Context, videoID uuid.UUID)
 		ShareCount:    resp.Msg.GetShareCount(),
 		BookmarkCount: resp.Msg.GetBookmarkCount(),
 	}, nil
+}
+
+// BookmarkedVideoItem holds video_id and bookmarked_at for GetUserBookmarks.
+type BookmarkedVideoItem struct {
+	VideoID      uuid.UUID
+	BookmarkedAt int64
+}
+
+// GetUserBookmarks fetches bookmarks for a user (internal). Called for GetBookmarkFeed.
+func (c *Client) GetUserBookmarks(ctx context.Context, userID uuid.UUID, collectionID *uuid.UUID, page, pageSize int) ([]BookmarkedVideoItem, int64, error) {
+	req := &interactionv1.GetUserBookmarksInternalRequest{
+		UserId: userID.String(),
+		Pagination: &commonv1.PaginationRequest{
+			Page:     int32(page),
+			PageSize: int32(pageSize),
+		},
+	}
+	if collectionID != nil {
+		req.CollectionId = collectionID.String()
+	}
+	connectReq := connect.NewRequest(req)
+	connectReq.Header().Set(serviceNameHeader, "feed-service")
+
+	resp, err := c.internalClient.GetUserBookmarks(ctx, connectReq)
+	if err != nil {
+		return nil, 0, err
+	}
+	if resp.Msg == nil {
+		return nil, 0, nil
+	}
+	items := make([]BookmarkedVideoItem, 0, len(resp.Msg.Videos))
+	for _, v := range resp.Msg.Videos {
+		vid, err := uuid.Parse(v.VideoId)
+		if err != nil {
+			continue
+		}
+		items = append(items, BookmarkedVideoItem{
+			VideoID:      vid,
+			BookmarkedAt: v.BookmarkedAt,
+		})
+	}
+	total := int64(0)
+	if resp.Msg.Pagination != nil {
+		total = resp.Msg.Pagination.TotalItems
+	}
+	return items, total, nil
 }

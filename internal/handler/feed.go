@@ -204,6 +204,77 @@ func (h *FeedHandler) GetCreatorFeed(ctx context.Context, req *connect.Request[f
 	return connect.NewResponse(resp), nil
 }
 
+// GetBookmarkFeed returns the current user's bookmarked videos (Saved tab).
+func (h *FeedHandler) GetBookmarkFeed(ctx context.Context, req *connect.Request[feedv1.GetBookmarkFeedRequest]) (*connect.Response[feedv1.GetBookmarkFeedResponse], error) {
+	userID := middleware.MustGetUserID(ctx)
+	if userID == uuid.Nil {
+		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
+	}
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	var collectionID *string
+	if req.Msg.CollectionId != "" {
+		collectionID = &req.Msg.CollectionId
+	}
+	videos, total, err := h.feedService.GetBookmarkFeed(ctx, userID, page, pageSize, collectionID)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetBookmarkFeedResponse{
+		Videos:     feedVideosToProto(videos),
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}), nil
+}
+
+// GetJobPostedFeed returns videos for jobs posted by creator_id (Jobs Posted tab).
+func (h *FeedHandler) GetJobPostedFeed(ctx context.Context, req *connect.Request[feedv1.GetJobPostedFeedRequest]) (*connect.Response[feedv1.GetJobPostedFeedResponse], error) {
+	requestingUserID := middleware.MustGetUserID(ctx)
+	if requestingUserID == uuid.Nil {
+		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
+	}
+	creatorID, err := uuid.Parse(req.Msg.CreatorId)
+	if err != nil || req.Msg.CreatorId == "" {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	statusFilter := ""
+	if req.Msg.StatusFilter != nil {
+		statusFilter = *req.Msg.StatusFilter
+	}
+	videos, total, err := h.feedService.GetJobPostedFeed(ctx, creatorID, requestingUserID, page, pageSize, statusFilter)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetJobPostedFeedResponse{
+		Videos:     feedVideosToProto(videos),
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}), nil
+}
+
+// GetJobDoneFeed returns videos for jobs completed by user_id as worker (Jobs Done tab).
+func (h *FeedHandler) GetJobDoneFeed(ctx context.Context, req *connect.Request[feedv1.GetJobDoneFeedRequest]) (*connect.Response[feedv1.GetJobDoneFeedResponse], error) {
+	requestingUserID := middleware.MustGetUserID(ctx)
+	if requestingUserID == uuid.Nil {
+		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
+	}
+	userID, err := uuid.Parse(req.Msg.UserId)
+	if err != nil || req.Msg.UserId == "" {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	statusFilter := ""
+	if req.Msg.StatusFilter != nil {
+		statusFilter = *req.Msg.StatusFilter
+	}
+	videos, total, err := h.feedService.GetJobDoneFeed(ctx, userID, requestingUserID, page, pageSize, statusFilter)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetJobDoneFeedResponse{
+		Videos:     feedVideosToProto(videos),
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}), nil
+}
+
 // GetVideosByHashtag returns videos with the given hashtag (FeedVideo with engagement + interaction state).
 func (h *FeedHandler) GetVideosByHashtag(ctx context.Context, req *connect.Request[feedv1.GetVideosByHashtagRequest]) (*connect.Response[feedv1.GetVideosByHashtagResponse], error) {
 	userID, _ := middleware.GetUserID(ctx)
@@ -583,6 +654,9 @@ func extractPagination(p *commonv1.PaginationRequest) (int, int) {
 }
 
 func createPaginationResponse(page, pageSize int, total int64) *commonv1.PaginationResponse {
+	if pageSize < 1 {
+		pageSize = 1
+	}
 	totalPages := int32(total) / int32(pageSize)
 	if int32(total)%int32(pageSize) > 0 {
 		totalPages++
