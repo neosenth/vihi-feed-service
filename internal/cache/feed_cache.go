@@ -27,10 +27,10 @@ func NewFeedCache(client *redis.Client, keyPrefix string) *FeedCache {
 
 // Key prefixes
 const (
-	keyPrefixFeed       = "feed:"
-	keyPrefixTrending   = "trending:"
-	keyPrefixUserLoc    = "user_loc:"
-	keyPrefixVideoScore = "video_score:"
+	keyPrefixFeed         = "feed:"
+	keyPrefixTrending     = "trending:"
+	keyPrefixUserLoc      = "user_loc:"
+	keyPrefixContentScore = "content_score:"
 )
 
 // formatKey formats the key with the configured prefix
@@ -56,7 +56,7 @@ func (c *FeedCache) feedKey(userID uuid.UUID, feedType, variant string) string {
 }
 
 // GetFeed retrieves cached feed
-func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType, variant string) ([]models.FeedVideo, error) {
+func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType, variant string) ([]models.FeedContent, error) {
 	key := c.feedKey(userID, feedType, variant)
 
 	data, err := c.client.Get(ctx, key).Bytes()
@@ -67,7 +67,7 @@ func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType, var
 		return nil, err
 	}
 
-	var videos []models.FeedVideo
+	var videos []models.FeedContent
 	if err := json.Unmarshal(data, &videos); err != nil {
 		return nil, err
 	}
@@ -75,7 +75,7 @@ func (c *FeedCache) GetFeed(ctx context.Context, userID uuid.UUID, feedType, var
 }
 
 // SetFeed caches a feed
-func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType, variant string, videos []models.FeedVideo, ttl time.Duration) error {
+func (c *FeedCache) SetFeed(ctx context.Context, userID uuid.UUID, feedType, variant string, videos []models.FeedContent, ttl time.Duration) error {
 	key := c.feedKey(userID, feedType, variant)
 
 	data, err := json.Marshal(videos)
@@ -131,7 +131,7 @@ func (c *FeedCache) InvalidateAllFeedCaches(ctx context.Context) error {
 // Trending cache methods
 
 // GetTrending retrieves cached trending videos
-func (c *FeedCache) GetTrending(ctx context.Context, period, region string) ([]models.FeedVideo, error) {
+func (c *FeedCache) GetTrending(ctx context.Context, period, region string) ([]models.FeedContent, error) {
 	suffix := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
 	if region == "" {
 		suffix = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
@@ -146,7 +146,7 @@ func (c *FeedCache) GetTrending(ctx context.Context, period, region string) ([]m
 		return nil, err
 	}
 
-	var videos []models.FeedVideo
+	var videos []models.FeedContent
 	if err := json.Unmarshal(data, &videos); err != nil {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func (c *FeedCache) GetTrending(ctx context.Context, period, region string) ([]m
 }
 
 // SetTrending caches trending videos
-func (c *FeedCache) SetTrending(ctx context.Context, period, region string, videos []models.FeedVideo, ttl time.Duration) error {
+func (c *FeedCache) SetTrending(ctx context.Context, period, region string, videos []models.FeedContent, ttl time.Duration) error {
 	suffix := fmt.Sprintf("%s%s:%s", keyPrefixTrending, period, region)
 	if region == "" {
 		suffix = fmt.Sprintf("%s%s:global", keyPrefixTrending, period)
@@ -214,19 +214,19 @@ func (c *FeedCache) SetUserLocation(ctx context.Context, userID uuid.UUID, loc *
 	return c.client.Set(ctx, key, data, ttl).Err()
 }
 
-// Video score cache methods
+// Content score cache methods
 
-// GetVideoScores retrieves cached video scores
-func (c *FeedCache) GetVideoScores(ctx context.Context, videoIDs []uuid.UUID) (map[uuid.UUID]*models.VideoScore, []uuid.UUID, error) {
-	if len(videoIDs) == 0 {
-		return make(map[uuid.UUID]*models.VideoScore), nil, nil
+// GetContentScores retrieves cached content scores.
+func (c *FeedCache) GetContentScores(ctx context.Context, contentIDs []uuid.UUID) (map[uuid.UUID]*models.ContentScore, []uuid.UUID, error) {
+	if len(contentIDs) == 0 {
+		return make(map[uuid.UUID]*models.ContentScore), nil, nil
 	}
 
 	pipe := c.client.Pipeline()
-	cmds := make([]*redis.StringCmd, len(videoIDs))
+	cmds := make([]*redis.StringCmd, len(contentIDs))
 
-	for i, id := range videoIDs {
-		key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixVideoScore, id.String()))
+	for i, id := range contentIDs {
+		key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixContentScore, id.String()))
 		cmds[i] = pipe.Get(ctx, key)
 	}
 
@@ -235,32 +235,32 @@ func (c *FeedCache) GetVideoScores(ctx context.Context, videoIDs []uuid.UUID) (m
 		// Some keys may not exist, continue processing
 	}
 
-	scores := make(map[uuid.UUID]*models.VideoScore)
+	scores := make(map[uuid.UUID]*models.ContentScore)
 	var missing []uuid.UUID
 
 	for i, cmd := range cmds {
 		data, err := cmd.Bytes()
 		if err != nil {
 			if err == redis.Nil {
-				missing = append(missing, videoIDs[i])
+				missing = append(missing, contentIDs[i])
 				continue
 			}
 			continue
 		}
 
-		var score models.VideoScore
+		var score models.ContentScore
 		if err := json.Unmarshal(data, &score); err != nil {
-			missing = append(missing, videoIDs[i])
+			missing = append(missing, contentIDs[i])
 			continue
 		}
-		scores[videoIDs[i]] = &score
+		scores[contentIDs[i]] = &score
 	}
 
 	return scores, missing, nil
 }
 
-// SetVideoScores caches multiple video scores
-func (c *FeedCache) SetVideoScores(ctx context.Context, scores map[uuid.UUID]*models.VideoScore, ttl time.Duration) error {
+// SetContentScores caches multiple content scores.
+func (c *FeedCache) SetContentScores(ctx context.Context, scores map[uuid.UUID]*models.ContentScore, ttl time.Duration) error {
 	if len(scores) == 0 {
 		return nil
 	}
@@ -268,7 +268,7 @@ func (c *FeedCache) SetVideoScores(ctx context.Context, scores map[uuid.UUID]*mo
 	pipe := c.client.Pipeline()
 
 	for id, score := range scores {
-		key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixVideoScore, id.String()))
+		key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixContentScore, id.String()))
 		data, err := json.Marshal(score)
 		if err != nil {
 			continue
@@ -280,15 +280,15 @@ func (c *FeedCache) SetVideoScores(ctx context.Context, scores map[uuid.UUID]*mo
 	return err
 }
 
-// Seen videos (using HyperLogLog for efficiency)
+// Seen content (using HyperLogLog for efficiency)
 
-// AddSeenVideo adds a video to user's seen set
-func (c *FeedCache) AddSeenVideo(ctx context.Context, userID, videoID uuid.UUID) error {
+// AddSeenContent adds a content item to the user's seen set.
+func (c *FeedCache) AddSeenContent(ctx context.Context, userID, contentID uuid.UUID) error {
 	key := c.formatKey(fmt.Sprintf("seen:%s", userID.String()))
-	return c.client.PFAdd(ctx, key, videoID.String()).Err()
+	return c.client.PFAdd(ctx, key, contentID.String()).Err()
 }
 
-// GetSeenCount returns approximate count of seen videos
+// GetSeenCount returns approximate count of seen content items.
 func (c *FeedCache) GetSeenCount(ctx context.Context, userID uuid.UUID) (int64, error) {
 	key := c.formatKey(fmt.Sprintf("seen:%s", userID.String()))
 	return c.client.PFCount(ctx, key).Result()

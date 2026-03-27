@@ -25,7 +25,7 @@ func NewFeedRepository(db *sqlx.DB) *FeedRepository {
 // GetUserFeed retrieves pre-computed feed for a user
 func (r *FeedRepository) GetUserFeed(ctx context.Context, userID uuid.UUID, feedType string, limit, offset int) ([]models.UserFeed, error) {
 	query := `
-		SELECT id, user_id, feed_type, video_id, score, position, 
+		SELECT id, user_id, feed_type, content_id, score, position, 
 		       reason_type, reason_data, created_at, expires_at
 		FROM user_feeds
 		WHERE user_id = $1 
@@ -64,7 +64,7 @@ func (r *FeedRepository) SaveUserFeed(ctx context.Context, feeds []models.UserFe
 
 	// Insert new entries
 	stmt, err := tx.PreparexContext(ctx, `
-		INSERT INTO user_feeds (user_id, feed_type, video_id, score, position, reason_type, reason_data, expires_at)
+		INSERT INTO user_feeds (user_id, feed_type, content_id, score, position, reason_type, reason_data, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 	`)
 	if err != nil {
@@ -74,7 +74,7 @@ func (r *FeedRepository) SaveUserFeed(ctx context.Context, feeds []models.UserFe
 
 	for _, feed := range feeds {
 		_, err = stmt.ExecContext(ctx,
-			feed.UserID, feed.FeedType, feed.VideoID, feed.Score, feed.Position,
+			feed.UserID, feed.FeedType, feed.ContentID, feed.Score, feed.Position,
 			feed.ReasonType, feed.ReasonData, feed.ExpiresAt,
 		)
 		if err != nil {
@@ -103,39 +103,39 @@ func (r *FeedRepository) DeleteExpiredFeeds(ctx context.Context) (int64, error) 
 	return result.RowsAffected()
 }
 
-// DeleteVideoFromFeeds removes a deleted video from user feed and seen snapshots.
-func (r *FeedRepository) DeleteVideoFromFeeds(ctx context.Context, videoID uuid.UUID) error {
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM user_feeds WHERE video_id = $1`, videoID); err != nil {
+// DeleteContentFromFeeds removes deleted content from user feed and seen snapshots.
+func (r *FeedRepository) DeleteContentFromFeeds(ctx context.Context, contentID string) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM user_feeds WHERE content_id = $1`, contentID); err != nil {
 		return err
 	}
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM seen_videos WHERE video_id = $1`, videoID); err != nil {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM seen_contents WHERE content_id = $1`, contentID); err != nil {
 		return err
 	}
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM trending_videos WHERE video_id = $1`, videoID); err != nil {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM trending_contents WHERE content_id = $1`, contentID); err != nil {
 		return err
 	}
 	return nil
 }
 
-// MarkVideoSeen marks a video as seen by a user
-func (r *FeedRepository) MarkVideoSeen(ctx context.Context, seen *models.SeenVideo) error {
+// MarkContentSeen marks content as seen by a user.
+func (r *FeedRepository) MarkContentSeen(ctx context.Context, seen *models.SeenContent) error {
 	query := `
-		INSERT INTO seen_videos (user_id, video_id, watch_time_ms, watch_percentage, seen_at)
+		INSERT INTO seen_contents (user_id, content_id, watch_time_ms, watch_percentage, seen_at)
 		VALUES ($1, $2, $3, $4, NOW())
-		ON CONFLICT (user_id, video_id) DO UPDATE SET
-			watch_time_ms = GREATEST(seen_videos.watch_time_ms, EXCLUDED.watch_time_ms),
-			watch_percentage = GREATEST(seen_videos.watch_percentage, EXCLUDED.watch_percentage),
+		ON CONFLICT (user_id, content_id) DO UPDATE SET
+			watch_time_ms = GREATEST(seen_contents.watch_time_ms, EXCLUDED.watch_time_ms),
+			watch_percentage = GREATEST(seen_contents.watch_percentage, EXCLUDED.watch_percentage),
 			seen_at = NOW()
 	`
 	_, err := r.db.ExecContext(ctx, query,
-		seen.UserID, seen.VideoID, seen.WatchTimeMs, seen.WatchPercentage,
+		seen.UserID, seen.ContentID, seen.WatchTimeMs, seen.WatchPercentage,
 	)
 	return err
 }
 
-// BatchMarkVideosSeen marks multiple videos as seen
-func (r *FeedRepository) BatchMarkVideosSeen(ctx context.Context, videos []models.SeenVideo) error {
-	if len(videos) == 0 {
+// BatchMarkContentSeen marks multiple content items as seen.
+func (r *FeedRepository) BatchMarkContentSeen(ctx context.Context, items []models.SeenContent) error {
+	if len(items) == 0 {
 		return nil
 	}
 
@@ -146,11 +146,11 @@ func (r *FeedRepository) BatchMarkVideosSeen(ctx context.Context, videos []model
 	defer tx.Rollback()
 
 	stmt, err := tx.PreparexContext(ctx, `
-		INSERT INTO seen_videos (user_id, video_id, watch_time_ms, watch_percentage, seen_at)
+		INSERT INTO seen_contents (user_id, content_id, watch_time_ms, watch_percentage, seen_at)
 		VALUES ($1, $2, $3, $4, NOW())
-		ON CONFLICT (user_id, video_id) DO UPDATE SET
-			watch_time_ms = GREATEST(seen_videos.watch_time_ms, EXCLUDED.watch_time_ms),
-			watch_percentage = GREATEST(seen_videos.watch_percentage, EXCLUDED.watch_percentage),
+		ON CONFLICT (user_id, content_id) DO UPDATE SET
+			watch_time_ms = GREATEST(seen_contents.watch_time_ms, EXCLUDED.watch_time_ms),
+			watch_percentage = GREATEST(seen_contents.watch_percentage, EXCLUDED.watch_percentage),
 			seen_at = NOW()
 	`)
 	if err != nil {
@@ -158,8 +158,8 @@ func (r *FeedRepository) BatchMarkVideosSeen(ctx context.Context, videos []model
 	}
 	defer stmt.Close()
 
-	for _, v := range videos {
-		_, err = stmt.ExecContext(ctx, v.UserID, v.VideoID, v.WatchTimeMs, v.WatchPercentage)
+	for _, v := range items {
+		_, err = stmt.ExecContext(ctx, v.UserID, v.ContentID, v.WatchTimeMs, v.WatchPercentage)
 		if err != nil {
 			return err
 		}
@@ -168,50 +168,50 @@ func (r *FeedRepository) BatchMarkVideosSeen(ctx context.Context, videos []model
 	return tx.Commit()
 }
 
-// GetSeenVideoIDs returns IDs of videos user has seen
-func (r *FeedRepository) GetSeenVideoIDs(ctx context.Context, userID uuid.UUID, videoIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
-	if len(videoIDs) == 0 {
-		return make(map[uuid.UUID]bool), nil
+// GetSeenHeroMediaAssetIDs returns IDs of content the user has seen.
+func (r *FeedRepository) GetSeenHeroMediaAssetIDs(ctx context.Context, userID uuid.UUID, contentIDs []string) (map[string]bool, error) {
+	if len(contentIDs) == 0 {
+		return make(map[string]bool), nil
 	}
 
 	query, args, err := sqlx.In(`
-		SELECT video_id FROM seen_videos
-		WHERE user_id = ? AND video_id IN (?)
-	`, userID, videoIDs)
+		SELECT content_id FROM seen_contents
+		WHERE user_id = ? AND content_id IN (?)
+	`, userID, contentIDs)
 	if err != nil {
 		return nil, err
 	}
 
 	query = r.db.Rebind(query)
-	var seenIDs []uuid.UUID
+	var seenIDs []string
 	if err := r.db.SelectContext(ctx, &seenIDs, query, args...); err != nil {
 		return nil, err
 	}
 
-	result := make(map[uuid.UUID]bool, len(seenIDs))
+	result := make(map[string]bool, len(seenIDs))
 	for _, id := range seenIDs {
 		result[id] = true
 	}
 	return result, nil
 }
 
-// GetRecentSeenVideoIDs returns recently seen video IDs for a user
-func (r *FeedRepository) GetRecentSeenVideoIDs(ctx context.Context, userID uuid.UUID, limit int) ([]uuid.UUID, error) {
+// GetRecentSeenHeroMediaAssetIDs returns recently seen content IDs for a user.
+func (r *FeedRepository) GetRecentSeenHeroMediaAssetIDs(ctx context.Context, userID uuid.UUID, limit int) ([]string, error) {
 	query := `
-		SELECT video_id FROM seen_videos
+		SELECT content_id FROM seen_contents
 		WHERE user_id = $1
 		ORDER BY seen_at DESC
 		LIMIT $2
 	`
-	var videoIDs []uuid.UUID
-	err := r.db.SelectContext(ctx, &videoIDs, query, userID, limit)
-	return videoIDs, err
+	var contentIDs []string
+	err := r.db.SelectContext(ctx, &contentIDs, query, userID, limit)
+	return contentIDs, err
 }
 
-// CleanupSeenVideos deletes seen videos older than the specified retention period
-func (r *FeedRepository) CleanupSeenVideos(ctx context.Context, retentionDays int) error {
+// CleanupSeenContent deletes seen-content rows older than the specified retention period.
+func (r *FeedRepository) CleanupSeenContent(ctx context.Context, retentionDays int) error {
 	query := `
-		DELETE FROM seen_videos
+		DELETE FROM seen_contents
 		WHERE seen_at < NOW() - make_interval(days => $1)
 	`
 	_, err := r.db.ExecContext(ctx, query, retentionDays)
@@ -243,24 +243,24 @@ func (r *FeedRepository) GetHiddenContent(ctx context.Context, userID uuid.UUID,
 	return hidden, err
 }
 
-// GetHiddenVideoIDs returns IDs of videos hidden by user
-func (r *FeedRepository) GetHiddenVideoIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+// GetHiddenHeroMediaAssetIDs returns IDs of content hidden by the user.
+func (r *FeedRepository) GetHiddenHeroMediaAssetIDs(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	query := `
-		SELECT content_id::UUID FROM hidden_content
-		WHERE user_id = $1 AND content_type = 'video'
+		SELECT content_id FROM hidden_content
+		WHERE user_id = $1 AND content_type = 'content'
 	`
-	var videoIDs []uuid.UUID
-	err := r.db.SelectContext(ctx, &videoIDs, query, userID)
-	return videoIDs, err
+	var contentIDs []string
+	err := r.db.SelectContext(ctx, &contentIDs, query, userID)
+	return contentIDs, err
 }
 
 // GetHiddenCreatorIDs returns IDs of creators hidden by user
-func (r *FeedRepository) GetHiddenCreatorIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+func (r *FeedRepository) GetHiddenCreatorIDs(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	query := `
-		SELECT content_id::UUID FROM hidden_content
+		SELECT content_id FROM hidden_content
 		WHERE user_id = $1 AND content_type = 'creator'
 	`
-	var creatorIDs []uuid.UUID
+	var creatorIDs []string
 	err := r.db.SelectContext(ctx, &creatorIDs, query, userID)
 	return creatorIDs, err
 }
@@ -268,11 +268,11 @@ func (r *FeedRepository) GetHiddenCreatorIDs(ctx context.Context, userID uuid.UU
 // SaveFeedImpression records what was shown to a user
 func (r *FeedRepository) SaveFeedImpression(ctx context.Context, imp *models.FeedImpression) error {
 	query := `
-		INSERT INTO feed_impressions (user_id, video_id, feed_type, position, reason_type, score, session_id)
+		INSERT INTO feed_impressions (user_id, content_id, feed_type, position, reason_type, score, session_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 	_, err := r.db.ExecContext(ctx, query,
-		imp.UserID, imp.VideoID, imp.FeedType, imp.Position,
+		imp.UserID, imp.ContentID, imp.FeedType, imp.Position,
 		imp.ReasonType, imp.Score, imp.SessionID,
 	)
 	return err
@@ -291,7 +291,7 @@ func (r *FeedRepository) BatchSaveFeedImpressions(ctx context.Context, impressio
 	defer tx.Rollback()
 
 	stmt, err := tx.PreparexContext(ctx, `
-		INSERT INTO feed_impressions (user_id, video_id, feed_type, position, reason_type, score, session_id)
+		INSERT INTO feed_impressions (user_id, content_id, feed_type, position, reason_type, score, session_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`)
 	if err != nil {
@@ -301,7 +301,7 @@ func (r *FeedRepository) BatchSaveFeedImpressions(ctx context.Context, impressio
 
 	for _, imp := range impressions {
 		_, err = stmt.ExecContext(ctx,
-			imp.UserID, imp.VideoID, imp.FeedType, imp.Position,
+			imp.UserID, imp.ContentID, imp.FeedType, imp.Position,
 			imp.ReasonType, imp.Score, imp.SessionID,
 		)
 		if err != nil {
@@ -312,16 +312,16 @@ func (r *FeedRepository) BatchSaveFeedImpressions(ctx context.Context, impressio
 	return tx.Commit()
 }
 
-// GetTrendingVideos returns trending videos for a period
-func (r *FeedRepository) GetTrendingVideos(ctx context.Context, period string, region string, limit, offset int) ([]models.TrendingVideo, error) {
+// GetTrendingContents returns trending content for a period.
+func (r *FeedRepository) GetTrendingContents(ctx context.Context, period string, region string, limit, offset int) ([]models.TrendingContent, error) {
 	var query string
 	var args []interface{}
 
 	if region == "" {
 		query = `
-			SELECT id, video_id, period, region, score, rank, 
+			SELECT id, content_id, period, region, score, rank, 
 			       view_velocity, engagement_velocity, calculated_at
-			FROM trending_videos
+			FROM trending_contents
 			WHERE period = $1 AND region IS NULL
 			ORDER BY rank ASC
 			LIMIT $2 OFFSET $3
@@ -329,9 +329,9 @@ func (r *FeedRepository) GetTrendingVideos(ctx context.Context, period string, r
 		args = []interface{}{period, limit, offset}
 	} else {
 		query = `
-			SELECT id, video_id, period, region, score, rank, 
+			SELECT id, content_id, period, region, score, rank, 
 			       view_velocity, engagement_velocity, calculated_at
-			FROM trending_videos
+			FROM trending_contents
 			WHERE period = $1 AND region = $2
 			ORDER BY rank ASC
 			LIMIT $3 OFFSET $4
@@ -339,14 +339,14 @@ func (r *FeedRepository) GetTrendingVideos(ctx context.Context, period string, r
 		args = []interface{}{period, region, limit, offset}
 	}
 
-	var trending []models.TrendingVideo
+	var trending []models.TrendingContent
 	err := r.db.SelectContext(ctx, &trending, query, args...)
 	return trending, err
 }
 
-// SaveTrendingVideos saves computed trending videos
-func (r *FeedRepository) SaveTrendingVideos(ctx context.Context, videos []models.TrendingVideo) error {
-	if len(videos) == 0 {
+// SaveTrendingContents saves computed trending content.
+func (r *FeedRepository) SaveTrendingContents(ctx context.Context, contents []models.TrendingContent) error {
+	if len(contents) == 0 {
 		return nil
 	}
 
@@ -357,14 +357,14 @@ func (r *FeedRepository) SaveTrendingVideos(ctx context.Context, videos []models
 	defer tx.Rollback()
 
 	// Delete existing trending for this period/region
-	first := videos[0]
+	first := contents[0]
 	if first.Region.Valid {
 		_, err = tx.ExecContext(ctx, `
-			DELETE FROM trending_videos WHERE period = $1 AND region = $2
+			DELETE FROM trending_contents WHERE period = $1 AND region = $2
 		`, first.Period, first.Region.String)
 	} else {
 		_, err = tx.ExecContext(ctx, `
-			DELETE FROM trending_videos WHERE period = $1 AND region IS NULL
+			DELETE FROM trending_contents WHERE period = $1 AND region IS NULL
 		`, first.Period)
 	}
 	if err != nil {
@@ -372,7 +372,7 @@ func (r *FeedRepository) SaveTrendingVideos(ctx context.Context, videos []models
 	}
 
 	stmt, err := tx.PreparexContext(ctx, `
-		INSERT INTO trending_videos (video_id, period, region, score, rank, view_velocity, engagement_velocity)
+		INSERT INTO trending_contents (content_id, period, region, score, rank, view_velocity, engagement_velocity)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`)
 	if err != nil {
@@ -380,9 +380,9 @@ func (r *FeedRepository) SaveTrendingVideos(ctx context.Context, videos []models
 	}
 	defer stmt.Close()
 
-	for _, v := range videos {
+	for _, v := range contents {
 		_, err = stmt.ExecContext(ctx,
-			v.VideoID, v.Period, v.Region, v.Score, v.Rank,
+			v.ContentID, v.Period, v.Region, v.Score, v.Rank,
 			v.ViewVelocity, v.EngagementVelocity,
 		)
 		if err != nil {

@@ -18,7 +18,7 @@ type Config struct {
 	FeedML      FeedMLConfig
 	Feed        FeedSettings
 	Interaction InteractionConfig
-	Video       VideoServiceConfig
+	Content     ContentServiceConfig
 	User        UserServiceConfig
 	Job         JobServiceConfig
 }
@@ -29,14 +29,15 @@ type UserServiceConfig struct {
 	Timeout    time.Duration
 }
 
-// InteractionConfig holds interaction service connection (for BatchGetVideoInteractionStates).
+// InteractionConfig holds interaction service connection (for
+// BatchGetContentInteractionStates).
 type InteractionConfig struct {
 	ServiceURL string
 	Enabled    bool
 }
 
-// VideoServiceConfig holds InternalVideoService connection (for discovery: GetVideosByHashtag, etc.).
-type VideoServiceConfig struct {
+// ContentServiceConfig holds InternalContentService connection.
+type ContentServiceConfig struct {
 	ServiceURL string
 	Timeout    time.Duration
 }
@@ -92,9 +93,9 @@ type RedisConfig struct {
 
 // NATSConfig holds NATS settings
 type NATSConfig struct {
-	Servers             []string
-	AuthToken           string
-	Durable             string
+	Servers               []string
+	AuthToken             string
+	Durable               string
 	SubjectEvents         string
 	SubjectVideoLifecycle string
 }
@@ -125,8 +126,8 @@ type FeedSettings struct {
 	DefaultNearbyRadiusKm float64
 	MaxNearbyRadiusKm     float64
 
-	// Seen videos retention
-	SeenVideosRetentionDays int
+	// Seen-content retention
+	SeenContentRetentionDays int
 
 	// Scoring weights
 	LocationWeight   float64
@@ -137,7 +138,7 @@ type FeedSettings struct {
 	// Share preview (for InternalFeedService.GetSharePreview)
 	ShareLinkBaseURL string // e.g. https://vihi.neosenth.com for app_deep_link
 
-	// Projection reconciliation (video_scores <- interaction source-of-truth).
+	// Projection reconciliation (content_scores <- interaction source-of-truth).
 	ProjectionBackfillEnabled   bool
 	ProjectionBackfillInterval  time.Duration
 	ProjectionBackfillBatchSize int
@@ -185,9 +186,9 @@ func Load() (*Config, error) {
 			KeyPrefix:        getEnvOrDefault("REDIS_KEY_PREFIX", ""),
 		},
 		NATS: NATSConfig{
-			Servers:             getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
-			AuthToken:           getEnvOrDefault("NATS_AUTH_TOKEN", ""),
-			Durable:             getEnvOrDefault("NATS_DURABLE", "feed-service-group"),
+			Servers:               getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
+			AuthToken:             getEnvOrDefault("NATS_AUTH_TOKEN", ""),
+			Durable:               getEnvOrDefault("NATS_DURABLE", "feed-service-group"),
 			SubjectEvents:         getEnvOrDefault("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1"),
 			SubjectVideoLifecycle: getEnvOrDefault("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
 		},
@@ -211,7 +212,7 @@ func Load() (*Config, error) {
 			DefaultNearbyRadiusKm: getEnvAsFloatOrDefault("FEED_DEFAULT_NEARBY_RADIUS_KM", 50.0),
 			MaxNearbyRadiusKm:     getEnvAsFloatOrDefault("FEED_MAX_NEARBY_RADIUS_KM", 500.0),
 
-			SeenVideosRetentionDays: getEnvAsIntOrDefault("FEED_SEEN_RETENTION_DAYS", 30),
+			SeenContentRetentionDays: getEnvAsIntOrDefault("FEED_SEEN_CONTENT_RETENTION_DAYS", 30),
 
 			LocationWeight:   getEnvAsFloatOrDefault("FEED_LOCATION_WEIGHT", 0.25),
 			EngagementWeight: getEnvAsFloatOrDefault("FEED_ENGAGEMENT_WEIGHT", 0.25),
@@ -228,9 +229,9 @@ func Load() (*Config, error) {
 			ServiceURL: getEnvOrDefault("INTERACTION_SERVICE_URL", "http://localhost:8083"),
 			Enabled:    getEnvAsBoolOrDefault("INTERACTION_SERVICE_ENABLED", true),
 		},
-		Video: VideoServiceConfig{
-			ServiceURL: getEnvOrDefault("VIDEO_SERVICE_URL", "http://localhost:8082"),
-			Timeout:    getEnvAsDurationOrDefault("VIDEO_SERVICE_TIMEOUT", 10*time.Second),
+		Content: ContentServiceConfig{
+			ServiceURL: getEnvOrDefault("CONTENT_SERVICE_URL", "http://localhost:8013"),
+			Timeout:    getEnvAsDurationOrDefault("CONTENT_SERVICE_TIMEOUT", 10*time.Second),
 		},
 		User: UserServiceConfig{
 			ServiceURL: getEnvOrDefault("USER_SERVICE_URL", "http://localhost:8001"),
@@ -292,7 +293,7 @@ func (c *Config) Validate() error {
 	if c.Feed.ProjectionFallbackQueueMax < 100 {
 		return fmt.Errorf("FEED_PROJECTION_FALLBACK_QUEUE_MAX must be >= 100")
 	}
-	if err := mustBeValidURL("VIDEO_SERVICE_URL", c.Video.ServiceURL); err != nil {
+	if err := mustBeValidURL("CONTENT_SERVICE_URL", c.Content.ServiceURL); err != nil {
 		return err
 	}
 	if err := mustBeValidURL("USER_SERVICE_URL", c.User.ServiceURL); err != nil {

@@ -15,7 +15,7 @@ import (
 const serviceNameHeader = "X-Service-Name"
 const targetUserIDHeader = "X-Target-User-ID"
 
-// Client calls the internal interaction service (e.g. BatchGetVideoInteractionStates).
+// Client calls the interaction service for content interaction state and engagement counters.
 type Client struct {
 	internalClient interactionv1connect.InternalInteractionServiceClient
 	publicClient   interactionv1connect.InteractionServiceClient
@@ -35,36 +35,27 @@ func NewClient(baseURL string, httpClient *http.Client) *Client {
 	}
 }
 
-// BatchGetVideoInteractionStates returns is_liked and is_bookmarked per video for the given user.
+// BatchGetContentInteractionStates returns is_liked and is_bookmarked per content item for the given user.
 // Sets X-Service-Name and X-Target-User-ID headers for the internal endpoint.
-func (c *Client) BatchGetVideoInteractionStates(ctx context.Context, userID uuid.UUID, videoIDs []uuid.UUID) (map[uuid.UUID]InteractionState, error) {
-	if len(videoIDs) == 0 {
+func (c *Client) BatchGetContentInteractionStates(ctx context.Context, userID uuid.UUID, contentIDs []string) (map[string]InteractionState, error) {
+	if len(contentIDs) == 0 {
 		return nil, nil
 	}
 
-	ids := make([]string, len(videoIDs))
-	for i, id := range videoIDs {
-		ids[i] = id.String()
-	}
-
-	req := connect.NewRequest(&interactionv1.BatchGetVideoInteractionStatesRequest{
-		VideoIds: ids,
+	req := connect.NewRequest(&interactionv1.BatchGetContentInteractionStatesRequest{
+		ContentIds: contentIDs,
 	})
 	req.Header().Set(serviceNameHeader, "feed-service")
 	req.Header().Set(targetUserIDHeader, userID.String())
 
-	resp, err := c.internalClient.BatchGetVideoInteractionStates(ctx, req)
+	resp, err := c.internalClient.BatchGetContentInteractionStates(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	result := make(map[uuid.UUID]InteractionState, len(resp.Msg.States))
+	result := make(map[string]InteractionState, len(resp.Msg.States))
 	for idStr, state := range resp.Msg.States {
-		id, err := uuid.Parse(idStr)
-		if err != nil {
-			continue
-		}
-		result[id] = InteractionState{
+		result[idStr] = InteractionState{
 			IsLiked:            state.IsLiked,
 			IsBookmarked:       state.IsBookmarked,
 			IsFollowingCreator: state.IsFollowingCreator,
@@ -74,7 +65,7 @@ func (c *Client) BatchGetVideoInteractionStates(ctx context.Context, userID uuid
 	return result, nil
 }
 
-// InteractionState holds per-video interaction state for the current user.
+// InteractionState holds per-content interaction state for the current user.
 type InteractionState struct {
 	IsLiked            bool
 	IsBookmarked       bool
@@ -82,7 +73,7 @@ type InteractionState struct {
 	IsCommented        bool
 }
 
-// EngagementStats represents aggregate per-video counters from interaction service.
+// EngagementStats represents aggregate per-content counters from interaction service.
 type EngagementStats struct {
 	ViewCount     int64
 	LikeCount     int64
@@ -91,12 +82,12 @@ type EngagementStats struct {
 	BookmarkCount int64
 }
 
-// GetVideoEngagementStats fetches aggregate counters for a video from interaction source-of-truth.
-func (c *Client) GetVideoEngagementStats(ctx context.Context, videoID uuid.UUID) (*EngagementStats, error) {
-	req := connect.NewRequest(&interactionv1.GetVideoEngagementStatsRequest{
-		VideoId: videoID.String(),
+// GetContentEngagementStats fetches aggregate counters for a content item from interaction source-of-truth.
+func (c *Client) GetContentEngagementStats(ctx context.Context, contentID string) (*EngagementStats, error) {
+	req := connect.NewRequest(&interactionv1.GetContentEngagementStatsRequest{
+		ContentId: contentID,
 	})
-	resp, err := c.publicClient.GetVideoEngagementStats(ctx, req)
+	resp, err := c.publicClient.GetContentEngagementStats(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -109,14 +100,14 @@ func (c *Client) GetVideoEngagementStats(ctx context.Context, videoID uuid.UUID)
 	}, nil
 }
 
-// BookmarkedVideoItem holds video_id and bookmarked_at for GetUserBookmarks.
-type BookmarkedVideoItem struct {
-	VideoID      uuid.UUID
+// BookmarkedContentItem holds content_id and bookmarked_at for GetUserBookmarks.
+type BookmarkedContentItem struct {
+	ContentID    string
 	BookmarkedAt int64
 }
 
 // GetUserBookmarks fetches bookmarks for a user (internal). Called for GetBookmarkFeed.
-func (c *Client) GetUserBookmarks(ctx context.Context, userID uuid.UUID, collectionID *uuid.UUID, page, pageSize int) ([]BookmarkedVideoItem, int64, error) {
+func (c *Client) GetUserBookmarks(ctx context.Context, userID uuid.UUID, collectionID *uuid.UUID, page, pageSize int) ([]BookmarkedContentItem, int64, error) {
 	req := &interactionv1.GetUserBookmarksInternalRequest{
 		UserId: userID.String(),
 		Pagination: &commonv1.PaginationRequest{
@@ -137,14 +128,13 @@ func (c *Client) GetUserBookmarks(ctx context.Context, userID uuid.UUID, collect
 	if resp.Msg == nil {
 		return nil, 0, nil
 	}
-	items := make([]BookmarkedVideoItem, 0, len(resp.Msg.Videos))
-	for _, v := range resp.Msg.Videos {
-		vid, err := uuid.Parse(v.VideoId)
-		if err != nil {
+	items := make([]BookmarkedContentItem, 0, len(resp.Msg.Contents))
+	for _, v := range resp.Msg.Contents {
+		if v.ContentId == "" {
 			continue
 		}
-		items = append(items, BookmarkedVideoItem{
-			VideoID:      vid,
+		items = append(items, BookmarkedContentItem{
+			ContentID:    v.ContentId,
 			BookmarkedAt: v.BookmarkedAt,
 		})
 	}

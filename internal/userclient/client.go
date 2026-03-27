@@ -126,3 +126,46 @@ func (c *Client) GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uu
 	}
 	return out, nil
 }
+
+func (c *Client) GetBlockedUserIDs(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	if requesterID == uuid.Nil || len(targetIDs) == 0 {
+		return map[uuid.UUID]bool{}, nil
+	}
+	ids := make([]string, 0, len(targetIDs))
+	seen := make(map[string]bool)
+	for _, id := range targetIDs {
+		if id == uuid.Nil || id == requesterID {
+			continue
+		}
+		s := id.String()
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		ids = append(ids, s)
+	}
+	if len(ids) == 0 {
+		return map[uuid.UUID]bool{}, nil
+	}
+	req := connect.NewRequest(&userv1.BatchGetBlockStatusesRequest{
+		RequesterId:   requesterID.String(),
+		TargetUserIds: ids,
+	})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.BatchGetBlockStatuses(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUserService BatchGetBlockStatuses: %w", err)
+	}
+	out := make(map[uuid.UUID]bool, len(resp.Msg.GetEntries()))
+	for _, entry := range resp.Msg.GetEntries() {
+		if entry == nil || entry.GetTargetUserId() == "" || !entry.GetBlocked() {
+			continue
+		}
+		id, parseErr := uuid.Parse(entry.GetTargetUserId())
+		if parseErr != nil {
+			continue
+		}
+		out[id] = true
+	}
+	return out, nil
+}

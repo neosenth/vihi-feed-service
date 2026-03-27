@@ -69,7 +69,7 @@ vihi-feed-service
 - Database: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSLMODE`, `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME`, `DB_CONN_MAX_IDLE_TIME`.
 - Redis (standalone/sentinel): `REDIS_MODE`, `REDIS_ADDR`, `REDIS_SENTINEL_ADDRS`, `REDIS_MASTER_NAME`, `REDIS_PASSWORD`, `REDIS_SENTINEL_PASSWORD`, `REDIS_DB`, `REDIS_POOL_SIZE`, `REDIS_MIN_IDLE_CONNS`, `REDIS_KEY_PREFIX`.
 - NATS: `NATS_SERVERS`, `NATS_AUTH_TOKEN`, `NATS_DURABLE`, `NATS_SUBJECT_EVENTS`, `NATS_SUBJECT_VIDEO_LIFECYCLE`.
-- Dependencies: `VIDEO_SERVICE_URL`, `VIDEO_SERVICE_TIMEOUT`, `USER_SERVICE_URL`, `USER_SERVICE_TIMEOUT`, `JOB_SERVICE_URL`, `JOB_SERVICE_TIMEOUT`, `INTERACTION_SERVICE_URL`, `INTERACTION_SERVICE_ENABLED`.
+- Dependencies: `CONTENT_SERVICE_URL`, `CONTENT_SERVICE_TIMEOUT`, `USER_SERVICE_URL`, `USER_SERVICE_TIMEOUT`, `JOB_SERVICE_URL`, `JOB_SERVICE_TIMEOUT`, `INTERACTION_SERVICE_URL`, `INTERACTION_SERVICE_ENABLED`.
 
 ## Database
 
@@ -86,14 +86,11 @@ The service uses PostgreSQL with PostGIS for geospatial queries. Required extens
 - `GetTrendingFeed` - Trending videos
 
 ### Discovery
-- `GetCategoryFeed` - Videos by category
-- `GetSoundFeed` - Videos using a sound
-- `GetHashtagFeed` - Videos with hashtag
 - `GetCreatorFeed` - Videos from creator
 
 ### User Controls
 - `UpdateLocation` - Update user location
-- `MarkVideoSeen` - Track seen videos
+- `MarkContentSeen` - Track seen content
 - `HideVideo` - Hide from feeds
 - `NotInterested` - Block content type
 - `RefreshFeed` - Force feed refresh
@@ -132,4 +129,3 @@ make docker-build
 ## License
 
 Proprietary - Neosenth
-

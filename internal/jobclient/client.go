@@ -7,16 +7,16 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/google/uuid"
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	jobv1 "git.xsenth.com/neosenth/vihi-gen-go/job/v1"
 	"git.xsenth.com/neosenth/vihi-gen-go/job/v1/jobv1connect"
+	"github.com/google/uuid"
 )
 
 const serviceNameHeader = "X-Service-Name"
 const serviceName = "feed-service"
 
-// Client calls InternalJobService for job summary enrichment (BatchGetJobsByVideoIds).
+// Client calls InternalJobService for job summary enrichment.
 type Client struct {
 	client  jobv1connect.InternalJobServiceClient
 	timeout time.Duration
@@ -32,17 +32,17 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 	return &Client{client: client, timeout: timeout}
 }
 
-// BatchGetJobsByVideoIds returns jobs keyed by video_id for the given video IDs.
-// Only videos that have an associated job are included in the map.
-func (c *Client) BatchGetJobsByVideoIds(ctx context.Context, videoIDs []string) (map[string]*jobv1.Job, error) {
-	if len(videoIDs) == 0 {
+// BatchGetJobsByContentIds returns jobs keyed by content_id for the given content IDs.
+// Only content items that have an associated job are included in the map.
+func (c *Client) BatchGetJobsByContentIds(ctx context.Context, contentIDs []string) (map[string]*jobv1.Job, error) {
+	if len(contentIDs) == 0 {
 		return nil, nil
 	}
-	req := connect.NewRequest(&jobv1.BatchGetJobsByVideoIdsRequest{VideoIds: videoIDs})
+	req := connect.NewRequest(&jobv1.BatchGetJobsByContentIdsRequest{ContentIds: contentIDs})
 	req.Header().Set(serviceNameHeader, serviceName)
-	resp, err := c.client.BatchGetJobsByVideoIds(ctx, req)
+	resp, err := c.client.BatchGetJobsByContentIds(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("InternalJobService BatchGetJobsByVideoIds: %w", err)
+		return nil, fmt.Errorf("InternalJobService BatchGetJobsByContentIds: %w", err)
 	}
 	if resp.Msg == nil || resp.Msg.Jobs == nil {
 		return nil, nil

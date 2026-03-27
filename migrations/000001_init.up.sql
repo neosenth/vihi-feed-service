@@ -58,7 +58,7 @@ CREATE TABLE user_feeds (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL,
     feed_type VARCHAR(20) NOT NULL,  -- 'fyp', 'following', 'nearby', 'trending'
-    video_id UUID NOT NULL,
+    content_id TEXT NOT NULL,
     score FLOAT NOT NULL DEFAULT 0,
     position INT NOT NULL,
     reason_type VARCHAR(30),  -- Why this video was included
@@ -66,29 +66,29 @@ CREATE TABLE user_feeds (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ,
     
-    CONSTRAINT uk_user_feed_video UNIQUE (user_id, feed_type, video_id)
+    CONSTRAINT uk_user_feed_content UNIQUE (user_id, feed_type, content_id)
 );
 
 CREATE INDEX idx_user_feeds_user_type ON user_feeds (user_id, feed_type, position);
 CREATE INDEX idx_user_feeds_expires ON user_feeds (expires_at) WHERE expires_at IS NOT NULL;
 
 -- ============================================================================
--- SEEN VIDEOS (FOR DEDUPLICATION)
+-- SEEN CONTENT (FOR DEDUPLICATION)
 -- ============================================================================
 
--- Track videos user has already seen
-CREATE TABLE seen_videos (
+-- Track content user has already seen
+CREATE TABLE seen_contents (
     user_id UUID NOT NULL,
-    video_id UUID NOT NULL,
+    content_id TEXT NOT NULL,
     watch_time_ms INT DEFAULT 0,
     watch_percentage FLOAT DEFAULT 0,
     seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     
-    PRIMARY KEY (user_id, video_id)
+    PRIMARY KEY (user_id, content_id)
 );
 
 -- Partition by user for efficient queries
-CREATE INDEX idx_seen_videos_user_recent ON seen_videos (user_id, seen_at DESC);
+CREATE INDEX idx_seen_contents_user_recent ON seen_contents (user_id, seen_at DESC);
 
 -- ============================================================================
 -- HIDDEN CONTENT (NOT INTERESTED)
@@ -125,13 +125,13 @@ CREATE TABLE user_preferences (
 CREATE INDEX idx_user_preferences_user ON user_preferences (user_id);
 
 -- ============================================================================
--- TRENDING VIDEOS CACHE
+-- TRENDING CONTENT CACHE
 -- ============================================================================
 
--- Cached trending videos (computed periodically)
-CREATE TABLE trending_videos (
+-- Cached trending content (computed periodically)
+CREATE TABLE trending_contents (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    video_id UUID NOT NULL,
+    content_id UUID NOT NULL,
     period VARCHAR(10) NOT NULL,  -- 'hourly', 'daily', 'weekly', 'monthly'
     region VARCHAR(10),           -- NULL for global, or country_code
     score FLOAT NOT NULL,
@@ -140,19 +140,19 @@ CREATE TABLE trending_videos (
     engagement_velocity FLOAT,    -- Engagements per hour
     calculated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     
-    CONSTRAINT uk_trending_video UNIQUE (video_id, period, region)
+    CONSTRAINT uk_trending_content UNIQUE (content_id, period, region)
 );
 
-CREATE INDEX idx_trending_period_region ON trending_videos (period, region, rank);
-CREATE INDEX idx_trending_calculated ON trending_videos (calculated_at);
+CREATE INDEX idx_trending_contents_period_region ON trending_contents (period, region, rank);
+CREATE INDEX idx_trending_contents_calculated ON trending_contents (calculated_at);
 
 -- ============================================================================
--- VIDEO ENGAGEMENT SCORES (AGGREGATED FROM IXNS)
+-- CONTENT ENGAGEMENT SCORES (AGGREGATED FROM IXNS)
 -- ============================================================================
 
 -- Aggregated engagement metrics for ranking
-CREATE TABLE video_scores (
-    video_id UUID PRIMARY KEY,
+CREATE TABLE content_scores (
+    content_id UUID PRIMARY KEY,
     
     -- Raw counts
     view_count BIGINT NOT NULL DEFAULT 0,
@@ -174,7 +174,7 @@ CREATE TABLE video_scores (
     -- Composite score for ranking
     quality_score FLOAT DEFAULT 0,
     
-    -- Location data (denormalized from video)
+    -- Location data (denormalized from content hero media)
     latitude DOUBLE PRECISION,
     longitude DOUBLE PRECISION,
     location GEOGRAPHY(POINT, 4326),
@@ -186,11 +186,11 @@ CREATE TABLE video_scores (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_video_scores_quality ON video_scores (quality_score DESC);
-CREATE INDEX idx_video_scores_trending ON video_scores (hourly_engagements DESC);
-CREATE INDEX idx_video_scores_location ON video_scores USING GIST (location);
-CREATE INDEX idx_video_scores_embedding ON video_scores USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
-CREATE INDEX idx_video_scores_creator ON video_scores (creator_id);
+CREATE INDEX idx_content_scores_quality ON content_scores (quality_score DESC);
+CREATE INDEX idx_content_scores_trending ON content_scores (hourly_engagements DESC);
+CREATE INDEX idx_content_scores_location ON content_scores USING GIST (location);
+CREATE INDEX idx_content_scores_embedding ON content_scores USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+CREATE INDEX idx_content_scores_creator ON content_scores (creator_id);
 
 -- ============================================================================
 -- USER ENGAGEMENT PROFILE (FOR RECOMMENDATIONS)
@@ -239,7 +239,7 @@ CREATE INDEX idx_user_profiles_active ON user_engagement_profiles (last_active_a
 CREATE TABLE feed_impressions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL,
-    video_id UUID NOT NULL,
+    content_id UUID NOT NULL,
     feed_type VARCHAR(20) NOT NULL,
     position INT NOT NULL,
     reason_type VARCHAR(30),
@@ -259,7 +259,7 @@ CREATE TABLE feed_impressions (
 
 -- Partition this table by time in production
 CREATE INDEX idx_feed_impressions_user ON feed_impressions (user_id, shown_at DESC);
-CREATE INDEX idx_feed_impressions_video ON feed_impressions (video_id, shown_at DESC);
+CREATE INDEX idx_feed_impressions_content ON feed_impressions (content_id, shown_at DESC);
 CREATE INDEX idx_feed_impressions_session ON feed_impressions (session_id);
 
 -- ============================================================================
@@ -280,8 +280,8 @@ CREATE TRIGGER trigger_user_locations_updated
     BEFORE UPDATE ON user_locations
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER trigger_video_scores_updated
-    BEFORE UPDATE ON video_scores
+CREATE TRIGGER trigger_content_scores_updated
+    BEFORE UPDATE ON content_scores
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
 CREATE TRIGGER trigger_user_profiles_updated
@@ -299,28 +299,28 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql IMMUTABLE;
 
--- Function to get nearby videos
-CREATE OR REPLACE FUNCTION get_nearby_videos(
+-- Function to get nearby content
+CREATE OR REPLACE FUNCTION get_nearby_contents(
     user_lat FLOAT,
     user_lon FLOAT,
     radius_km FLOAT,
     limit_count INT DEFAULT 50
 )
 RETURNS TABLE (
-    video_id UUID,
+    content_id UUID,
     distance_km FLOAT,
     quality_score FLOAT
 ) AS $$
 BEGIN
     RETURN QUERY
     SELECT 
-        vs.video_id,
+        vs.content_id,
         ST_Distance(
             vs.location,
             ST_SetSRID(ST_MakePoint(user_lon, user_lat), 4326)::GEOGRAPHY
         ) / 1000.0 as distance_km,
         vs.quality_score
-    FROM video_scores vs
+    FROM content_scores vs
     WHERE vs.location IS NOT NULL
       AND ST_DWithin(
           vs.location,
@@ -331,4 +331,3 @@ BEGIN
     LIMIT limit_count;
 END;
 $$ LANGUAGE plpgsql;
-

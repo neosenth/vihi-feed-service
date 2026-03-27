@@ -9,64 +9,64 @@ import (
 	"github.com/google/uuid"
 )
 
-type fakeVideoScoreRepo struct {
-	lastVideoID       uuid.UUID
+type fakeContentScoreRepo struct {
+	lastContentID     uuid.UUID
 	lastDelta         int
 	lastAbsoluteCount int64
 }
 
-func (f *fakeVideoScoreRepo) IncrementLikeCount(_ context.Context, videoID uuid.UUID, delta int) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) IncrementLikeCount(_ context.Context, contentID uuid.UUID, delta int) error {
+	f.lastContentID = contentID
 	f.lastDelta = delta
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) IncrementViewCount(_ context.Context, videoID uuid.UUID) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) IncrementViewCount(_ context.Context, contentID uuid.UUID) error {
+	f.lastContentID = contentID
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) IncrementCommentCount(_ context.Context, videoID uuid.UUID, delta int) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) IncrementCommentCount(_ context.Context, contentID uuid.UUID, delta int) error {
+	f.lastContentID = contentID
 	f.lastDelta = delta
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) SetCommentCount(_ context.Context, videoID uuid.UUID, count int64) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) SetCommentCount(_ context.Context, contentID uuid.UUID, count int64) error {
+	f.lastContentID = contentID
 	f.lastAbsoluteCount = count
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) IncrementShareCount(_ context.Context, videoID uuid.UUID, delta int) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) IncrementShareCount(_ context.Context, contentID uuid.UUID, delta int) error {
+	f.lastContentID = contentID
 	f.lastDelta = delta
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) IncrementBookmarkCount(_ context.Context, videoID uuid.UUID, delta int) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) IncrementBookmarkCount(_ context.Context, contentID uuid.UUID, delta int) error {
+	f.lastContentID = contentID
 	f.lastDelta = delta
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) UpsertVideoScore(_ context.Context, _ *models.VideoScore) error {
+func (f *fakeContentScoreRepo) UpsertContentScore(_ context.Context, _ *models.ContentScore) error {
 	return nil
 }
 
-func (f *fakeVideoScoreRepo) DeleteVideoProjection(_ context.Context, videoID uuid.UUID) error {
-	f.lastVideoID = videoID
+func (f *fakeContentScoreRepo) DeleteContentProjection(_ context.Context, contentID uuid.UUID) error {
+	f.lastContentID = contentID
 	return nil
 }
 
 func TestHandleCommentEvent_UsesCountDeltaWhenPresent(t *testing.T) {
-	repo := &fakeVideoScoreRepo{}
-	c := &EventsConsumer{videoScoreRepo: repo}
-	videoID := uuid.New()
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
 	explicitDelta := int64(0)
 
 	payload, err := json.Marshal(map[string]any{
-		"video_id":    videoID.String(),
+		"content_id":  contentID.String(),
 		"count_delta": explicitDelta,
 	})
 	if err != nil {
@@ -77,8 +77,8 @@ func TestHandleCommentEvent_UsesCountDeltaWhenPresent(t *testing.T) {
 		t.Fatalf("handleCommentEvent returned error: %v", err)
 	}
 
-	if repo.lastVideoID != videoID {
-		t.Fatalf("expected videoID %s, got %s", videoID, repo.lastVideoID)
+	if repo.lastContentID != contentID {
+		t.Fatalf("expected contentID %s, got %s", contentID, repo.lastContentID)
 	}
 	if repo.lastDelta != 0 {
 		t.Fatalf("expected delta 0 from count_delta, got %d", repo.lastDelta)
@@ -86,13 +86,13 @@ func TestHandleCommentEvent_UsesCountDeltaWhenPresent(t *testing.T) {
 }
 
 func TestHandleCommentEvent_UsesAuthoritativeCommentCountWhenPresent(t *testing.T) {
-	repo := &fakeVideoScoreRepo{}
-	c := &EventsConsumer{videoScoreRepo: repo}
-	videoID := uuid.New()
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
 	authoritative := int64(42)
 
 	payload, err := json.Marshal(map[string]any{
-		"video_id":      videoID.String(),
+		"content_id":    contentID.String(),
 		"comment_count": authoritative,
 		"count_delta":   int64(-1),
 	})
@@ -103,8 +103,8 @@ func TestHandleCommentEvent_UsesAuthoritativeCommentCountWhenPresent(t *testing.
 	if err := c.handleCommentEvent(context.Background(), models.EventTypeCommentDeleted, payload); err != nil {
 		t.Fatalf("handleCommentEvent returned error: %v", err)
 	}
-	if repo.lastVideoID != videoID {
-		t.Fatalf("expected videoID %s, got %s", videoID, repo.lastVideoID)
+	if repo.lastContentID != contentID {
+		t.Fatalf("expected contentID %s, got %s", contentID, repo.lastContentID)
 	}
 	if repo.lastAbsoluteCount != authoritative {
 		t.Fatalf("expected authoritative count %d, got %d", authoritative, repo.lastAbsoluteCount)
@@ -112,12 +112,12 @@ func TestHandleCommentEvent_UsesAuthoritativeCommentCountWhenPresent(t *testing.
 }
 
 func TestHandleCommentEvent_UsesLegacyDeleteDeltaWhenMissing(t *testing.T) {
-	repo := &fakeVideoScoreRepo{}
-	c := &EventsConsumer{videoScoreRepo: repo}
-	videoID := uuid.New()
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
 
 	payload, err := json.Marshal(map[string]any{
-		"video_id": videoID.String(),
+		"content_id": contentID.String(),
 	})
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
@@ -127,8 +127,8 @@ func TestHandleCommentEvent_UsesLegacyDeleteDeltaWhenMissing(t *testing.T) {
 		t.Fatalf("handleCommentEvent returned error: %v", err)
 	}
 
-	if repo.lastVideoID != videoID {
-		t.Fatalf("expected videoID %s, got %s", videoID, repo.lastVideoID)
+	if repo.lastContentID != contentID {
+		t.Fatalf("expected contentID %s, got %s", contentID, repo.lastContentID)
 	}
 	if repo.lastDelta != -1 {
 		t.Fatalf("expected legacy delete delta -1, got %d", repo.lastDelta)
@@ -136,12 +136,12 @@ func TestHandleCommentEvent_UsesLegacyDeleteDeltaWhenMissing(t *testing.T) {
 }
 
 func TestHandleBookmarkEvent_DeleteAppliesNegativeDelta(t *testing.T) {
-	repo := &fakeVideoScoreRepo{}
-	c := &EventsConsumer{videoScoreRepo: repo}
-	videoID := uuid.New()
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
 
 	payload, err := json.Marshal(map[string]any{
-		"video_id": videoID.String(),
+		"content_id": contentID.String(),
 	})
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
@@ -151,8 +151,8 @@ func TestHandleBookmarkEvent_DeleteAppliesNegativeDelta(t *testing.T) {
 		t.Fatalf("handleBookmarkEvent returned error: %v", err)
 	}
 
-	if repo.lastVideoID != videoID {
-		t.Fatalf("expected videoID %s, got %s", videoID, repo.lastVideoID)
+	if repo.lastContentID != contentID {
+		t.Fatalf("expected contentID %s, got %s", contentID, repo.lastContentID)
 	}
 	if repo.lastDelta != -1 {
 		t.Fatalf("expected bookmark delete delta -1, got %d", repo.lastDelta)

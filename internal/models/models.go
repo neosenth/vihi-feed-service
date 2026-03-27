@@ -37,7 +37,7 @@ type UserFeed struct {
 	ID         uuid.UUID       `db:"id"`
 	UserID     uuid.UUID       `db:"user_id"`
 	FeedType   string          `db:"feed_type"`
-	VideoID    uuid.UUID       `db:"video_id"`
+	ContentID  string          `db:"content_id"`
 	Score      float64         `db:"score"`
 	Position   int             `db:"position"`
 	ReasonType sql.NullString  `db:"reason_type"`
@@ -46,10 +46,10 @@ type UserFeed struct {
 	ExpiresAt  sql.NullTime    `db:"expires_at"`
 }
 
-// SeenVideo tracks videos user has already seen
-type SeenVideo struct {
+// SeenContent tracks content items a user has already seen.
+type SeenContent struct {
 	UserID          uuid.UUID `db:"user_id"`
-	VideoID         uuid.UUID `db:"video_id"`
+	ContentID       string    `db:"content_id"`
 	WatchTimeMs     int       `db:"watch_time_ms"`
 	WatchPercentage float64   `db:"watch_percentage"`
 	SeenAt          time.Time `db:"seen_at"`
@@ -73,10 +73,10 @@ type UserPreference struct {
 	UpdatedAt       time.Time `db:"updated_at"`
 }
 
-// TrendingVideo represents a cached trending video
-type TrendingVideo struct {
+// TrendingContent represents a cached trending content item.
+type TrendingContent struct {
 	ID                 uuid.UUID       `db:"id"`
-	VideoID            uuid.UUID       `db:"video_id"`
+	ContentID          uuid.UUID       `db:"content_id"`
 	Period             string          `db:"period"`
 	Region             sql.NullString  `db:"region"`
 	Score              float64         `db:"score"`
@@ -86,9 +86,9 @@ type TrendingVideo struct {
 	CalculatedAt       time.Time       `db:"calculated_at"`
 }
 
-// VideoScore represents aggregated engagement metrics for a video
-type VideoScore struct {
-	VideoID            uuid.UUID       `db:"video_id"`
+// ContentScore represents aggregated engagement metrics for a content item.
+type ContentScore struct {
+	ContentID          uuid.UUID       `db:"content_id"`
 	ViewCount          int64           `db:"view_count"`
 	LikeCount          int64           `db:"like_count"`
 	CommentCount       int64           `db:"comment_count"`
@@ -132,11 +132,11 @@ type UserEngagementProfile struct {
 	UpdatedAt               time.Time       `db:"updated_at"`
 }
 
-// FeedImpression tracks what was shown to users
+// FeedImpression tracks what was shown to users.
 type FeedImpression struct {
 	ID          uuid.UUID       `db:"id"`
 	UserID      uuid.UUID       `db:"user_id"`
-	VideoID     uuid.UUID       `db:"video_id"`
+	ContentID   uuid.UUID       `db:"content_id"`
 	FeedType    string          `db:"feed_type"`
 	Position    int             `db:"position"`
 	ReasonType  sql.NullString  `db:"reason_type"`
@@ -149,11 +149,13 @@ type FeedImpression struct {
 	ShownAt     time.Time       `db:"shown_at"`
 }
 
-// FeedVideo represents a video in the feed. Video metadata (description, thumbnail, URL, duration)
-// is not included; clients fetch from video service.
-// Visibility and VideoStatus are set only for owner view (GetCreatorFeed when viewer == creator).
-type FeedVideo struct {
-	VideoID            uuid.UUID
+// FeedContent represents a content-backed feed item in the video-first UI.
+// Visibility and HeroMediaStatus are set only for owner view (GetCreatorFeed when viewer == creator).
+type FeedContent struct {
+	HeroMediaAssetID   uuid.UUID
+	ContentID          string
+	ContentType        string
+	VisibilityState    string
 	CreatorID          uuid.UUID
 	Creator            *CreatorSummary
 	Location           *Location
@@ -173,17 +175,18 @@ type FeedVideo struct {
 	PublishedAt        time.Time
 	FeedReason         *FeedReason
 	// Owner-only: visibility (e.g. "public", "private") and video_status (e.g. "VIDEO_STATUS_PROCESSING", "VIDEO_STATUS_READY")
-	Visibility  string
-	VideoStatus string
-	// Enriched: playback URLs + caption (from BatchGetPlaybackURLs). When set, client does not need GetPlaybackURLs.
-	VideoSummary *VideoSummary
+	Visibility      string
+	HeroMediaStatus string
+	// Enriched: hero media URLs + caption from content-service.
+	HeroMediaSummary *HeroMediaSummary
 
-	// Job video: set when InternalJobService.BatchGetJobsByVideoIds returns a job for this video.
-	IsJob      bool
+	// Job content: set when InternalJobService.BatchGetJobsByContentIds returns
+	// a job for this content item.
 	JobSummary *JobSummary
 }
 
-// JobSummary is the feed view of a job (from job-service); used when FeedVideo is a job video.
+// JobSummary is the feed view of a job (from job-service); used when
+// FeedContent is a job post.
 type JobSummary struct {
 	JobID          string
 	Title          string
@@ -202,8 +205,8 @@ type JobSummary struct {
 	CanBid         bool
 }
 
-// VideoSummary holds playback URLs and caption for feed display.
-type VideoSummary struct {
+// HeroMediaSummary holds playback URLs and caption for feed display.
+type HeroMediaSummary struct {
 	HlsUrl       string
 	ThumbnailUrl string
 	Caption      string
@@ -255,6 +258,7 @@ const (
 
 // ContentType constants
 const (
+	ContentTypeContent  = "content"
 	ContentTypeVideo    = "video"
 	ContentTypeCreator  = "creator"
 	ContentTypeHashtag  = "hashtag"

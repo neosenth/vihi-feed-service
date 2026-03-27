@@ -11,6 +11,7 @@ import (
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"github.com/google/uuid"
@@ -23,46 +24,49 @@ type subjectSubscription struct {
 	durable string
 }
 
-// videoScoreUpdater is the minimal counter/projection contract needed by the consumer.
-type videoScoreUpdater interface {
-	IncrementLikeCount(ctx context.Context, videoID uuid.UUID, delta int) error
-	IncrementViewCount(ctx context.Context, videoID uuid.UUID) error
-	IncrementCommentCount(ctx context.Context, videoID uuid.UUID, delta int) error
-	SetCommentCount(ctx context.Context, videoID uuid.UUID, count int64) error
-	IncrementShareCount(ctx context.Context, videoID uuid.UUID, delta int) error
-	IncrementBookmarkCount(ctx context.Context, videoID uuid.UUID, delta int) error
-	UpsertVideoScore(ctx context.Context, score *models.VideoScore) error
-	DeleteVideoProjection(ctx context.Context, videoID uuid.UUID) error
+// contentScoreUpdater is the minimal counter/projection contract needed by the consumer.
+type contentScoreUpdater interface {
+	IncrementLikeCount(ctx context.Context, contentID uuid.UUID, delta int) error
+	IncrementViewCount(ctx context.Context, contentID uuid.UUID) error
+	IncrementCommentCount(ctx context.Context, contentID uuid.UUID, delta int) error
+	SetCommentCount(ctx context.Context, contentID uuid.UUID, count int64) error
+	IncrementShareCount(ctx context.Context, contentID uuid.UUID, delta int) error
+	IncrementBookmarkCount(ctx context.Context, contentID uuid.UUID, delta int) error
+	UpsertContentScore(ctx context.Context, score *models.ContentScore) error
+	DeleteContentProjection(ctx context.Context, contentID uuid.UUID) error
 }
 
 // EventsConsumer consumes CloudEvents from JetStream using one pull subscription per subject.
 type EventsConsumer struct {
-	nc             *nats.Conn
-	js             nats.JetStreamContext
-	subs           []subjectSubscription
-	videoScoreRepo videoScoreUpdater
-	feedRepo       *repository.FeedRepository
-	feedCache      *cache.FeedCache
-	cfg            *config.NATSConfig
-	stopChan       chan struct{}
-	mu             sync.RWMutex
-	stopped        bool
+	nc               *nats.Conn
+	js               nats.JetStreamContext
+	subs             []subjectSubscription
+	contentScoreRepo contentScoreUpdater
+	contentClient    *contentclient.Client
+	feedRepo         *repository.FeedRepository
+	feedCache        *cache.FeedCache
+	cfg              *config.NATSConfig
+	stopChan         chan struct{}
+	mu               sync.RWMutex
+	stopped          bool
 }
 
 // NewEventsConsumer creates a new events consumer with one reader per subject.
 func NewEventsConsumer(
 	cfg *config.NATSConfig,
-	videoScoreRepo *repository.VideoScoreRepository,
+	contentScoreRepo *repository.ContentScoreRepository,
+	contentClient *contentclient.Client,
 	feedRepo *repository.FeedRepository,
 	feedCache *cache.FeedCache,
 ) *EventsConsumer {
 	c := &EventsConsumer{
-		subs:           make([]subjectSubscription, 0, 2),
-		videoScoreRepo: videoScoreRepo,
-		feedRepo:       feedRepo,
-		feedCache:      feedCache,
-		cfg:            cfg,
-		stopChan:       make(chan struct{}),
+		subs:             make([]subjectSubscription, 0, 2),
+		contentScoreRepo: contentScoreRepo,
+		contentClient:    contentClient,
+		feedRepo:         feedRepo,
+		feedCache:        feedCache,
+		cfg:              cfg,
+		stopChan:         make(chan struct{}),
 	}
 	if len(cfg.Servers) == 0 || strings.TrimSpace(strings.Join(cfg.Servers, ",")) == "" || strings.TrimSpace(cfg.AuthToken) == "" {
 		log.Printf("JetStream disabled: NATS_SERVERS/NATS_AUTH_TOKEN not configured")
@@ -236,14 +240,14 @@ func streamForSubject(subject string) (string, error) {
 
 func (c *EventsConsumer) handleLikeEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
-		VideoID string `json:"video_id"`
-		IsLiked bool   `json:"is_liked"`
+		ContentID string `json:"content_id"`
+		IsLiked   bool   `json:"is_liked"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
 
-	videoID, err := uuid.Parse(event.VideoID)
+	contentID, err := uuid.Parse(event.ContentID)
 	if err != nil {
 		return err
 	}
@@ -253,28 +257,28 @@ func (c *EventsConsumer) handleLikeEvent(ctx context.Context, eventType string, 
 		delta = -1
 	}
 
-	return c.videoScoreRepo.IncrementLikeCount(ctx, videoID, delta)
+	return c.contentScoreRepo.IncrementLikeCount(ctx, contentID, delta)
 }
 
 func (c *EventsConsumer) handleViewEvent(ctx context.Context, data json.RawMessage) error {
 	var event struct {
-		VideoID string `json:"video_id"`
+		ContentID string `json:"content_id"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
 
-	videoID, err := uuid.Parse(event.VideoID)
+	contentID, err := uuid.Parse(event.ContentID)
 	if err != nil {
 		return err
 	}
 
-	return c.videoScoreRepo.IncrementViewCount(ctx, videoID)
+	return c.contentScoreRepo.IncrementViewCount(ctx, contentID)
 }
 
 func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
-		VideoID      string `json:"video_id"`
+		ContentID    string `json:"content_id"`
 		CommentCount *int64 `json:"comment_count,omitempty"`
 		CountDelta   *int64 `json:"count_delta,omitempty"`
 	}
@@ -282,13 +286,13 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType strin
 		return err
 	}
 
-	videoID, err := uuid.Parse(event.VideoID)
+	contentID, err := uuid.Parse(event.ContentID)
 	if err != nil {
 		return err
 	}
 
 	if event.CommentCount != nil {
-		return c.videoScoreRepo.SetCommentCount(ctx, videoID, *event.CommentCount)
+		return c.contentScoreRepo.SetCommentCount(ctx, contentID, *event.CommentCount)
 	}
 	delta := 1
 	if event.CountDelta != nil {
@@ -296,18 +300,18 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType strin
 	} else if eventType == models.EventTypeCommentDeleted {
 		delta = -1
 	}
-	return c.videoScoreRepo.IncrementCommentCount(ctx, videoID, delta)
+	return c.contentScoreRepo.IncrementCommentCount(ctx, contentID, delta)
 }
 
 func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
-		VideoID string `json:"video_id"`
+		ContentID string `json:"content_id"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
 
-	videoID, err := uuid.Parse(event.VideoID)
+	contentID, err := uuid.Parse(event.ContentID)
 	if err != nil {
 		return err
 	}
@@ -316,17 +320,17 @@ func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventType string,
 	if eventType == models.EventTypeShareDeleted {
 		delta = -1
 	}
-	return c.videoScoreRepo.IncrementShareCount(ctx, videoID, delta)
+	return c.contentScoreRepo.IncrementShareCount(ctx, contentID, delta)
 }
 
 func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventType string, data json.RawMessage) error {
 	var event struct {
-		VideoID string `json:"video_id"`
+		ContentID string `json:"content_id"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
-	videoID, err := uuid.Parse(event.VideoID)
+	contentID, err := uuid.Parse(event.ContentID)
 	if err != nil {
 		return err
 	}
@@ -334,32 +338,27 @@ func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventType stri
 	if eventType == models.EventTypeBookmarkDeleted {
 		delta = -1
 	}
-	return c.videoScoreRepo.IncrementBookmarkCount(ctx, videoID, delta)
+	return c.contentScoreRepo.IncrementBookmarkCount(ctx, contentID, delta)
 }
 
 func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.RawMessage) error {
 	var event struct {
-		VideoID   string `json:"video_id"`
-		UserID    string `json:"user_id"`
-		Timestamp int64  `json:"timestamp"`
+		HeroMediaAssetID string `json:"video_id"`
+		UserID           string `json:"user_id"`
+		Timestamp        int64  `json:"timestamp"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
 
-	videoID, err := uuid.Parse(event.VideoID)
-	if err != nil {
-		return err
-	}
-
-	creatorID, err := uuid.Parse(event.UserID)
+	contentID, creatorID, err := c.resolveContentByMediaAssetID(ctx, event.HeroMediaAssetID)
 	if err != nil {
 		return err
 	}
 
 	// Create initial score record with metadata
-	score := &models.VideoScore{
-		VideoID:   videoID,
+	score := &models.ContentScore{
+		ContentID: contentID,
 		CreatorID: creatorID,
 		CreatedAt: time.Unix(event.Timestamp, 0),
 		// Initialize counters
@@ -372,33 +371,56 @@ func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.
 		QualityScore: 0.5,
 	}
 
-	return c.videoScoreRepo.UpsertVideoScore(ctx, score)
+	return c.contentScoreRepo.UpsertContentScore(ctx, score)
 }
 
 func (c *EventsConsumer) handleVideoDeletedEvent(ctx context.Context, data json.RawMessage) error {
 	var event struct {
-		VideoID string `json:"video_id"`
+		HeroMediaAssetID string `json:"video_id"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
-	videoID, err := uuid.Parse(event.VideoID)
+	contentID, _, err := c.resolveContentByMediaAssetID(ctx, event.HeroMediaAssetID)
 	if err != nil {
 		return err
 	}
-	if err := c.feedRepo.DeleteVideoFromFeeds(ctx, videoID); err != nil {
+	if err := c.feedRepo.DeleteContentFromFeeds(ctx, contentID.String()); err != nil {
 		return err
 	}
-	if err := c.videoScoreRepo.DeleteVideoProjection(ctx, videoID); err != nil {
+	if err := c.contentScoreRepo.DeleteContentProjection(ctx, contentID); err != nil {
 		return err
 	}
 	if c.feedCache != nil {
 		if err := c.feedCache.InvalidateTrending(ctx, "", ""); err != nil {
-			log.Printf("Failed to invalidate trending cache on video delete %s: %v", videoID, err)
+			log.Printf("Failed to invalidate trending cache on video delete %s: %v", contentID, err)
 		}
 		if err := c.feedCache.InvalidateAllFeedCaches(ctx); err != nil {
-			log.Printf("Failed to invalidate feed caches on video delete %s: %v", videoID, err)
+			log.Printf("Failed to invalidate feed caches on video delete %s: %v", contentID, err)
 		}
 	}
 	return nil
+}
+
+func (c *EventsConsumer) resolveContentByMediaAssetID(ctx context.Context, mediaAssetID string) (uuid.UUID, uuid.UUID, error) {
+	if c.contentClient == nil {
+		return uuid.Nil, uuid.Nil, fmt.Errorf("content client unavailable")
+	}
+	items, err := c.contentClient.BatchGetContentsByHeroMediaAssetIDs(ctx, []string{mediaAssetID})
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	content := items[mediaAssetID]
+	if content == nil {
+		return uuid.Nil, uuid.Nil, fmt.Errorf("content not found for media asset %s", mediaAssetID)
+	}
+	contentID, err := uuid.Parse(strings.TrimSpace(content.GetContentId()))
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	creatorID, err := uuid.Parse(strings.TrimSpace(content.GetCreatorId()))
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	return contentID, creatorID, nil
 }

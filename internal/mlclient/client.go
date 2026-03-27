@@ -32,17 +32,17 @@ func NewClient(cfg *config.FeedMLConfig) *Client {
 	}
 }
 
-// GetRecommendations calls the ML service to get video recommendations
-func (c *Client) GetRecommendations(ctx context.Context, userID string, limit int32, feedType string, excludeVideoIDs []string) ([]*feedv1.ScoredVideo, error) {
+// GetRecommendations calls the ML service to get content recommendations.
+func (c *Client) GetRecommendations(ctx context.Context, userID string, limit int32, feedType string, excludeContentIDs []string) ([]*feedv1.ScoredContent, error) {
 	if c == nil {
 		return nil, nil // Fallback gracefully if disabled
 	}
 
 	req := connect.NewRequest(&feedv1.GetRecommendationsRequest{
-		UserId:          userID,
-		Limit:           limit,
-		FeedType:        decodeFeedType(feedType),
-		ExcludeVideoIds: excludeVideoIDs,
+		UserId:            userID,
+		Limit:             limit,
+		FeedType:          decodeFeedType(feedType),
+		ExcludeContentIds: excludeContentIDs,
 	})
 
 	resp, err := c.client.GetRecommendations(ctx, req)
@@ -50,7 +50,7 @@ func (c *Client) GetRecommendations(ctx context.Context, userID string, limit in
 		return nil, err
 	}
 
-	return resp.Msg.Videos, nil
+	return resp.Msg.Contents, nil
 }
 
 func decodeFeedType(ft string) feedv1.FeedType {

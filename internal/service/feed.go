@@ -13,17 +13,17 @@ import (
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/jobclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
+	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
 	jobv1 "git.xsenth.com/neosenth/vihi-gen-go/job/v1"
-	videov1 "git.xsenth.com/neosenth/vihi-gen-go/video/v1"
 	"github.com/google/uuid"
 )
 
@@ -31,17 +31,22 @@ import (
 type FeedService struct {
 	feedRepo           *repository.FeedRepository
 	locationRepo       *repository.LocationRepository
-	videoScoreRepo     *repository.VideoScoreRepository
+	contentScoreRepo   *repository.ContentScoreRepository
 	cache              *cache.FeedCache
 	mlClient           *mlclient.Client
 	interactionClient  *interactionclient.Client
 	interactionEnabled bool
-	videoClient        *videoclient.Client
-	userClient         *userclient.Client
+	contentClient      *contentclient.Client
+	userClient         blockStatusResolver
 	jobClient          *jobclient.Client
 	config             *config.FeedSettings
 	backfillMu         sync.Mutex
-	fallbackVideoIDs   map[uuid.UUID]struct{}
+	fallbackContentIDs map[uuid.UUID]struct{}
+}
+
+type blockStatusResolver interface {
+	GetBlockedUserIDs(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error)
+	GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.CreatorSummary, error)
 }
 
 func feedVariantFYP(includeSeen bool) string {
@@ -63,12 +68,12 @@ func feedVariantNearby(loc *models.Location, radiusKm float64) string {
 func NewFeedService(
 	feedRepo *repository.FeedRepository,
 	locationRepo *repository.LocationRepository,
-	videoScoreRepo *repository.VideoScoreRepository,
+	contentScoreRepo *repository.ContentScoreRepository,
 	cache *cache.FeedCache,
 	mlClient *mlclient.Client,
 	interactionClient *interactionclient.Client,
 	interactionEnabled bool,
-	videoClient *videoclient.Client,
+	contentClient *contentclient.Client,
 	userClient *userclient.Client,
 	jobClient *jobclient.Client,
 	cfg *config.FeedSettings,
@@ -76,24 +81,28 @@ func NewFeedService(
 	return &FeedService{
 		feedRepo:           feedRepo,
 		locationRepo:       locationRepo,
-		videoScoreRepo:     videoScoreRepo,
+		contentScoreRepo:   contentScoreRepo,
 		cache:              cache,
 		mlClient:           mlClient,
 		interactionClient:  interactionClient,
 		interactionEnabled: interactionEnabled,
-		videoClient:        videoClient,
+		contentClient:      contentClient,
 		userClient:         userClient,
 		jobClient:          jobClient,
 		config:             cfg,
-		fallbackVideoIDs:   make(map[uuid.UUID]struct{}),
+		fallbackContentIDs: make(map[uuid.UUID]struct{}),
 	}
 }
 
 // GetForYouFeed returns personalized For You Page feed
-func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, page, pageSize int, includeSeen bool) ([]models.FeedVideo, int64, error) {
+func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, page, pageSize int, includeSeen bool) ([]models.FeedContent, int64, error) {
 	cacheVariant := feedVariantFYP(includeSeen)
 	// Try cache first
 	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFYP, cacheVariant); err == nil && cached != nil {
+		cached, err = s.filterBlockedFeedContents(ctx, userID, cached)
+		if err != nil {
+			return nil, 0, err
+		}
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -103,7 +112,7 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichFeedVideos(ctx, userID, out)
+		s.enrichFeedContents(ctx, userID, out)
 		return out, int64(len(cached)), nil
 	}
 
@@ -111,102 +120,103 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	profile, _ := s.feedRepo.GetUserEngagementProfile(ctx, userID)
 
 	// Get hidden content
-	hiddenVideos, _ := s.feedRepo.GetHiddenVideoIDs(ctx, userID)
+	hiddenContents, _ := s.feedRepo.GetHiddenHeroMediaAssetIDs(ctx, userID)
 	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
 
-	// Get seen videos (for dedup)
-	var seenVideoIDs []uuid.UUID
+	// Get seen content (for dedup)
+	var seenContentIDs []string
 	if !includeSeen {
-		seenVideoIDs, _ = s.feedRepo.GetRecentSeenVideoIDs(ctx, userID, 500)
+		seenContentIDs, _ = s.feedRepo.GetRecentSeenHeroMediaAssetIDs(ctx, userID, 500)
 	}
 
 	// Build candidate pool from multiple sources
-	candidates := make([]models.FeedVideo, 0, s.config.FYPSize)
+	candidates := make([]models.FeedContent, 0, s.config.FYPSize)
 
 	// Source 1: Nearby videos (if location available)
 	if loc != nil && loc.Latitude != 0 && loc.Longitude != 0 {
-		nearbyScores, err := s.videoScoreRepo.GetNearbyVideos(ctx, loc.Latitude, loc.Longitude, s.config.DefaultNearbyRadiusKm, 30)
+		nearbyScores, err := s.contentScoreRepo.GetNearbyContents(ctx, loc.Latitude, loc.Longitude, s.config.DefaultNearbyRadiusKm, 30)
 		if err == nil {
 			for _, score := range nearbyScores {
-				video := s.videoScoreToFeedVideo(&score, models.FeedReasonNearby)
+				video := s.contentScoreToFeedContent(&score, models.FeedReasonNearby)
 				candidates = append(candidates, video)
 			}
 		}
 	}
 
-	// Source 2: Top quality videos (fallback / mixing)
+	// Source 2: Top quality content (fallback / mixing)
 	// If ML service is available, get personalized recommendations
-	var mlVideos []*feedv1.ScoredVideo
+	var mlContents []*feedv1.ScoredContent
 	var err error
 	if s.mlClient != nil {
 		// Convert exclude list
-		excludeIDs := make([]string, 0, len(hiddenVideos)+len(seenVideoIDs))
-		for _, id := range hiddenVideos {
-			excludeIDs = append(excludeIDs, id.String())
+		excludeIDs := make([]string, 0, len(hiddenContents)+len(seenContentIDs))
+		for _, id := range hiddenContents {
+			excludeIDs = append(excludeIDs, id)
 		}
 		if !includeSeen {
-			for _, id := range seenVideoIDs {
-				excludeIDs = append(excludeIDs, id.String())
+			for _, id := range seenContentIDs {
+				excludeIDs = append(excludeIDs, id)
 			}
 		}
 
-		mlVideos, err = s.mlClient.GetRecommendations(ctx, userID.String(), int32(s.config.FYPSize), "fyp", excludeIDs)
+		mlContents, err = s.mlClient.GetRecommendations(ctx, userID.String(), int32(s.config.FYPSize), "fyp", excludeIDs)
 		if err != nil {
 			log.Printf("Failed to get ML recommendations: %v", err)
 			// Fallback to existing logic below will handle it
 		}
 	}
 
-	if len(mlVideos) > 0 {
-		// Hydrate videos from ML
-		videoIDs := make([]uuid.UUID, 0, len(mlVideos))
-		scoreMap := make(map[uuid.UUID]*feedv1.ScoredVideo)
-		for _, v := range mlVideos {
-			if uid, err := uuid.Parse(v.VideoId); err == nil {
-				videoIDs = append(videoIDs, uid)
-				scoreMap[uid] = v
+	if len(mlContents) > 0 {
+		contentIDs := make([]uuid.UUID, 0, len(mlContents))
+		for _, v := range mlContents {
+			if uid, err := uuid.Parse(v.ContentId); err == nil {
+				contentIDs = append(contentIDs, uid)
 			}
 		}
 
-		scores, _ := s.videoScoreRepo.GetVideoScores(ctx, videoIDs)
-		// Maintain order from ML
-		for _, vid := range videoIDs {
-			if score, ok := scores[vid]; ok {
-				video := s.videoScoreToFeedVideo(score, models.FeedReasonRelevant) // New reason? Using 'relevant' or existing
-				// Override score with ML score? Or just trust order?
-				// For now trust order.
+		scores, _ := s.contentScoreRepo.GetContentScores(ctx, contentIDs)
+		for _, contentID := range contentIDs {
+			if score, ok := scores[contentID]; ok {
+				video := s.contentScoreToFeedContent(score, models.FeedReasonRelevant) // New reason? Using 'relevant' or existing
 				candidates = append(candidates, video)
 			}
 		}
 	}
 
-	// If we don't have enough candidates from ML (or it failed), fill with Trending/Quality
+	// If we don't have enough candidates from ML (or it failed), fill with Trending/Quality.
 	if len(candidates) < s.config.FYPSize {
-		topVideos, err := s.videoScoreRepo.GetTopVideosByQuality(ctx, 50)
+		topContents, err := s.contentScoreRepo.GetTopContentsByQuality(ctx, 50)
 		if err == nil {
 			seenCandidates := make(map[uuid.UUID]struct{}, len(candidates))
 			for _, c := range candidates {
-				seenCandidates[c.VideoID] = struct{}{}
+				if contentID, parseErr := uuid.Parse(strings.TrimSpace(c.ContentID)); parseErr == nil {
+					seenCandidates[contentID] = struct{}{}
+				}
 			}
-			for _, score := range topVideos {
-				if _, exists := seenCandidates[score.VideoID]; !exists {
-					video := s.videoScoreToFeedVideo(&score, models.FeedReasonTrending)
+			for _, score := range topContents {
+				if _, exists := seenCandidates[score.ContentID]; !exists {
+					video := s.contentScoreToFeedContent(&score, models.FeedReasonTrending)
 					candidates = append(candidates, video)
-					seenCandidates[score.VideoID] = struct{}{}
+					seenCandidates[score.ContentID] = struct{}{}
 				}
 			}
 		}
 	}
 
-	// Filter out hidden/seen content
-	candidates = s.filterVideos(candidates, hiddenVideos, hiddenCreators, seenVideoIDs)
+	// Filter out hidden/seen content.
+	candidates = s.canonicalizeFeedContents(ctx, candidates)
+	candidates = s.filterFeedItems(candidates, hiddenContents, hiddenCreators, seenContentIDs)
 
 	// Score and rank candidates
-	candidates = s.rankVideos(ctx, candidates, userID, loc, profile)
+	candidates = s.rankFeedItems(ctx, candidates, userID, loc, profile)
 
 	// Limit to feed size
 	if len(candidates) > s.config.FYPSize {
 		candidates = candidates[:s.config.FYPSize]
+	}
+	candidates, err = s.filterBlockedFeedContents(ctx, userID, candidates)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	// Cache the result
@@ -225,15 +235,19 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	out := candidates[start:end]
-	s.enrichFeedVideos(ctx, userID, out)
+	s.enrichFeedContents(ctx, userID, out)
 	return out, int64(len(candidates)), nil
 }
 
 // GetFollowingFeed returns videos from followed creators
-func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, followingIDs []uuid.UUID, page, pageSize int, includeSeen bool) ([]models.FeedVideo, int64, bool, error) {
+func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, followingIDs []uuid.UUID, page, pageSize int, includeSeen bool) ([]models.FeedContent, int64, bool, error) {
 	cacheVariant := feedVariantFollowing(includeSeen)
 	// Try cache first
 	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeFollowing, cacheVariant); err == nil && cached != nil {
+		cached, err = s.filterBlockedFeedContents(ctx, userID, cached)
+		if err != nil {
+			return nil, 0, false, err
+		}
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -243,7 +257,7 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichFeedVideos(ctx, userID, out)
+		s.enrichFeedContents(ctx, userID, out)
 		return out, int64(len(cached)), false, nil
 	}
 
@@ -251,37 +265,42 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 		return nil, 0, false, nil
 	}
 
-	// Get videos from followed creators
-	scores, err := s.videoScoreRepo.GetVideosByCreators(ctx, followingIDs, s.config.FollowingSize*2)
+	// Get content from followed creators.
+	scores, err := s.contentScoreRepo.GetContentsByCreators(ctx, followingIDs, s.config.FollowingSize*2)
 	if err != nil {
 		return nil, 0, false, errutil.WrapError(err, "failed to get following videos")
 	}
 
-	candidates := make([]models.FeedVideo, 0, len(scores))
+	candidates := make([]models.FeedContent, 0, len(scores))
 	for _, score := range scores {
-		video := s.videoScoreToFeedVideo(&score, models.FeedReasonFollowing)
+		video := s.contentScoreToFeedContent(&score, models.FeedReasonFollowing)
 		candidates = append(candidates, video)
 	}
 
-	// Get seen videos
-	var seenVideoIDs []uuid.UUID
+	// Get seen content.
+	var seenContentIDs []string
 	if !includeSeen {
-		seenVideoIDs, _ = s.feedRepo.GetRecentSeenVideoIDs(ctx, userID, 500)
+		seenContentIDs, _ = s.feedRepo.GetRecentSeenHeroMediaAssetIDs(ctx, userID, 500)
 	}
 
-	// Get hidden content
-	hiddenVideos, _ := s.feedRepo.GetHiddenVideoIDs(ctx, userID)
+	// Get hidden content.
+	hiddenContents, _ := s.feedRepo.GetHiddenHeroMediaAssetIDs(ctx, userID)
 	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
 
-	// Filter
-	candidates = s.filterVideos(candidates, hiddenVideos, hiddenCreators, seenVideoIDs)
+	// Filter.
+	candidates = s.canonicalizeFeedContents(ctx, candidates)
+	candidates = s.filterFeedItems(candidates, hiddenContents, hiddenCreators, seenContentIDs)
 
 	// Sort by recency + engagement
-	candidates = s.rankFollowingVideos(candidates)
+	candidates = s.rankFollowingItems(candidates)
 
 	// Limit
 	if len(candidates) > s.config.FollowingSize {
 		candidates = candidates[:s.config.FollowingSize]
+	}
+	candidates, err = s.filterBlockedFeedContents(ctx, userID, candidates)
+	if err != nil {
+		return nil, 0, false, err
 	}
 
 	// Cache
@@ -303,12 +322,12 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 	}
 
 	out := candidates[start:end]
-	s.enrichFeedVideos(ctx, userID, out)
+	s.enrichFeedContents(ctx, userID, out)
 	return out, int64(len(candidates)), hasNew, nil
 }
 
 // GetNearbyFeed returns videos near user's location
-func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, radiusKm float64, page, pageSize int) ([]models.FeedVideo, int64, error) {
+func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *models.Location, radiusKm float64, page, pageSize int) ([]models.FeedContent, int64, error) {
 	if loc == nil || loc.Latitude == 0 || loc.Longitude == 0 {
 		return nil, 0, errutil.ErrInvalidLocation
 	}
@@ -323,6 +342,10 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 	cacheVariant := feedVariantNearby(loc, radiusKm)
 	// Try cache first
 	if cached, err := s.cache.GetFeed(ctx, userID, models.FeedTypeNearby, cacheVariant); err == nil && cached != nil {
+		cached, err = s.filterBlockedFeedContents(ctx, userID, cached)
+		if err != nil {
+			return nil, 0, err
+		}
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -332,19 +355,19 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichFeedVideos(ctx, userID, out)
+		s.enrichFeedContents(ctx, userID, out)
 		return out, int64(len(cached)), nil
 	}
 
-	// Get nearby videos
-	scores, err := s.videoScoreRepo.GetNearbyVideos(ctx, loc.Latitude, loc.Longitude, radiusKm, s.config.NearbySize*2)
+	// Get nearby content.
+	scores, err := s.contentScoreRepo.GetNearbyContents(ctx, loc.Latitude, loc.Longitude, radiusKm, s.config.NearbySize*2)
 	if err != nil {
 		return nil, 0, errutil.WrapError(err, "failed to get nearby videos")
 	}
 
-	candidates := make([]models.FeedVideo, 0, len(scores))
+	candidates := make([]models.FeedContent, 0, len(scores))
 	for _, score := range scores {
-		video := s.videoScoreToFeedVideo(&score, models.FeedReasonNearby)
+		video := s.contentScoreToFeedContent(&score, models.FeedReasonNearby)
 		// Calculate distance
 		if score.Latitude.Valid && score.Longitude.Valid {
 			video.DistanceKm = haversineDistance(loc.Latitude, loc.Longitude, score.Latitude.Float64, score.Longitude.Float64)
@@ -352,17 +375,22 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 		candidates = append(candidates, video)
 	}
 
-	// Get hidden content
-	hiddenVideos, _ := s.feedRepo.GetHiddenVideoIDs(ctx, userID)
+	// Get hidden content.
+	hiddenContents, _ := s.feedRepo.GetHiddenHeroMediaAssetIDs(ctx, userID)
 	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
-	seenVideoIDs, _ := s.feedRepo.GetRecentSeenVideoIDs(ctx, userID, 200)
+	seenContentIDs, _ := s.feedRepo.GetRecentSeenHeroMediaAssetIDs(ctx, userID, 200)
 
-	// Filter
-	candidates = s.filterVideos(candidates, hiddenVideos, hiddenCreators, seenVideoIDs)
+	// Filter.
+	candidates = s.canonicalizeFeedContents(ctx, candidates)
+	candidates = s.filterFeedItems(candidates, hiddenContents, hiddenCreators, seenContentIDs)
 
 	// Limit
 	if len(candidates) > s.config.NearbySize {
 		candidates = candidates[:s.config.NearbySize]
+	}
+	candidates, err = s.filterBlockedFeedContents(ctx, userID, candidates)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	// Cache
@@ -382,18 +410,22 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	out := candidates[start:end]
-	s.enrichFeedVideos(ctx, userID, out)
+	s.enrichFeedContents(ctx, userID, out)
 	return out, total, nil
 }
 
 // GetTrendingFeed returns trending videos. userID may be uuid.Nil for unauthenticated callers (no enrichment).
-func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, period, countryCode string, page, pageSize int) ([]models.FeedVideo, int64, error) {
+func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, period, countryCode string, page, pageSize int) ([]models.FeedContent, int64, error) {
 	if period == "" {
 		period = models.TrendingPeriodDaily
 	}
 
 	// Try cache first
 	if cached, err := s.cache.GetTrending(ctx, period, countryCode); err == nil && cached != nil {
+		cached, err = s.filterBlockedFeedContents(ctx, userID, cached)
+		if err != nil {
+			return nil, 0, err
+		}
 		start := (page - 1) * pageSize
 		end := start + pageSize
 		if start >= len(cached) {
@@ -403,32 +435,33 @@ func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, per
 			end = len(cached)
 		}
 		out := cached[start:end]
-		s.enrichFeedVideos(ctx, userID, out)
+		s.enrichFeedContents(ctx, userID, out)
 		return out, int64(len(cached)), nil
 	}
 
 	// Get from database
-	trending, err := s.feedRepo.GetTrendingVideos(ctx, period, countryCode, s.config.TrendingSize, 0)
+	trending, err := s.feedRepo.GetTrendingContents(ctx, period, countryCode, s.config.TrendingSize, 0)
 	if err != nil {
 		return nil, 0, errutil.WrapError(err, "failed to get trending videos")
 	}
 
-	// Get video scores for additional data
-	videoIDs := make([]uuid.UUID, len(trending))
+	contentIDs := make([]uuid.UUID, len(trending))
 	for i, t := range trending {
-		videoIDs[i] = t.VideoID
+		contentIDs[i] = t.ContentID
 	}
 
-	scores, _ := s.videoScoreRepo.GetVideoScores(ctx, videoIDs)
+	scores, _ := s.contentScoreRepo.GetContentScores(ctx, contentIDs)
 
-	candidates := make([]models.FeedVideo, 0, len(trending))
+	candidates := make([]models.FeedContent, 0, len(trending))
 	for _, t := range trending {
-		var video models.FeedVideo
-		if score, ok := scores[t.VideoID]; ok {
-			video = s.videoScoreToFeedVideo(score, models.FeedReasonTrending)
+		var video models.FeedContent
+		if score, ok := scores[t.ContentID]; ok {
+			video = s.contentScoreToFeedContent(score, models.FeedReasonTrending)
 		} else {
-			video = models.FeedVideo{
-				VideoID: t.VideoID,
+			video = models.FeedContent{
+				ContentID:       t.ContentID.String(),
+				ContentType:     "video_post",
+				VisibilityState: "public",
 				FeedReason: &models.FeedReason{
 					Type:        models.FeedReasonTrending,
 					Description: "Trending",
@@ -439,41 +472,57 @@ func (s *FeedService) GetTrendingFeed(ctx context.Context, userID uuid.UUID, per
 	}
 
 	// Cache
+	candidates = s.canonicalizeFeedContents(ctx, candidates)
 	if err := s.cache.SetTrending(ctx, period, countryCode, candidates, s.config.TrendingCacheTTL); err != nil {
 		log.Printf("Failed to cache trending feed: %v", err)
 	}
+	filteredCandidates, err := s.filterBlockedFeedContents(ctx, userID, candidates)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	// Paginate
-	total := int64(len(candidates))
+	total := int64(len(filteredCandidates))
 	start := (page - 1) * pageSize
 	end := start + pageSize
-	if start >= len(candidates) {
+	if start >= len(filteredCandidates) {
 		return nil, total, nil
 	}
-	if end > len(candidates) {
-		end = len(candidates)
+	if end > len(filteredCandidates) {
+		end = len(filteredCandidates)
 	}
 
-	out := candidates[start:end]
-	s.enrichFeedVideos(ctx, userID, out)
+	out := filteredCandidates[start:end]
+	s.enrichFeedContents(ctx, userID, out)
 	return out, total, nil
 }
 
-// GetCreatorFeed returns videos for a creator (calls InternalVideoService.GetUserVideos, enriches with engagement + interaction).
-// When viewerID == creatorID (own profile), passes requesting_user_id so the video service returns all visibilities (processing/draft).
-func (s *FeedService) GetCreatorFeed(ctx context.Context, viewerID, creatorID uuid.UUID, limit, offset int) ([]models.FeedVideo, int64, *models.CreatorSummary, error) {
-	if s.videoClient == nil {
+// GetCreatorFeed returns content for a creator from content-service and includes
+// owner-only draft/private items only when viewerID == creatorID.
+func (s *FeedService) GetCreatorFeed(ctx context.Context, viewerID, creatorID uuid.UUID, limit, offset int) ([]models.FeedContent, int64, *models.CreatorSummary, error) {
+	if s.contentClient == nil {
 		return nil, 0, nil, errutil.ErrInternal
 	}
+	if viewerID != uuid.Nil && viewerID != creatorID {
+		blocked, err := s.isCreatorBlocked(ctx, viewerID, creatorID)
+		if err != nil {
+			return nil, 0, nil, err
+		}
+		if blocked {
+			return nil, 0, nil, nil
+		}
+	}
 	requestingUserID := ""
+	includeOwnerFields := false
 	if viewerID == creatorID {
 		requestingUserID = creatorID.String()
+		includeOwnerFields = true
 	}
-	videos, total, err := s.videoClient.GetUserVideos(ctx, creatorID.String(), requestingUserID, limit, offset)
+	items, total, err := s.contentClient.ListCreatorContentInternal(ctx, creatorID.String(), requestingUserID, limit, offset, nil)
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	out, err := s.discoveryVideosToFeed(ctx, viewerID, videos)
+	out, err := s.contentItemsToFeed(ctx, viewerID, items, includeOwnerFields)
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -484,56 +533,56 @@ func (s *FeedService) GetCreatorFeed(ctx context.Context, viewerID, creatorID uu
 	return out, total, creator, nil
 }
 
-// GetVideosByHashtag returns videos with the given hashtag (calls InternalVideoService, enriches with interaction).
-func (s *FeedService) GetVideosByHashtag(ctx context.Context, userID uuid.UUID, hashtag string, limit, offset int) ([]models.FeedVideo, int64, error) {
-	if s.videoClient == nil {
+// GetContentByHashtag returns content with the given hashtag from content-service.
+func (s *FeedService) GetContentByHashtag(ctx context.Context, userID uuid.UUID, hashtag string, limit, offset int) ([]models.FeedContent, int64, error) {
+	if s.contentClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
-	videos, total, err := s.videoClient.GetVideosByHashtag(ctx, hashtag, limit, offset)
+	items, total, err := s.contentClient.GetContentsByHashtag(ctx, hashtag, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err := s.discoveryVideosToFeed(ctx, userID, videos)
+	out, err := s.contentItemsToFeed(ctx, userID, items, false)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-// GetVideosByLocation returns videos near the location.
-func (s *FeedService) GetVideosByLocation(ctx context.Context, userID uuid.UUID, lat, lng, radiusKm float64, limit, offset int) ([]models.FeedVideo, int64, error) {
-	if s.videoClient == nil {
+// GetContentByLocation returns content near the location from content-service.
+func (s *FeedService) GetContentByLocation(ctx context.Context, userID uuid.UUID, lat, lng, radiusKm float64, limit, offset int) ([]models.FeedContent, int64, error) {
+	if s.contentClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
-	videos, total, err := s.videoClient.GetVideosByLocation(ctx, lat, lng, radiusKm, limit, offset)
+	items, total, err := s.contentClient.GetContentsByLocation(ctx, lat, lng, radiusKm, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err := s.discoveryVideosToFeed(ctx, userID, videos)
+	out, err := s.contentItemsToFeed(ctx, userID, items, false)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-// SearchVideos returns videos matching the query.
-func (s *FeedService) SearchVideos(ctx context.Context, userID uuid.UUID, query string, limit, offset int) ([]models.FeedVideo, int64, error) {
-	if s.videoClient == nil {
+// SearchContent returns content matching the query from content-service.
+func (s *FeedService) SearchContent(ctx context.Context, userID uuid.UUID, query string, limit, offset int) ([]models.FeedContent, int64, error) {
+	if s.contentClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
-	videos, total, err := s.videoClient.SearchVideos(ctx, query, limit, offset)
+	items, total, err := s.contentClient.SearchContents(ctx, query, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
-	out, err := s.discoveryVideosToFeed(ctx, userID, videos)
+	out, err := s.contentItemsToFeed(ctx, userID, items, false)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-// GetBookmarkFeed returns FeedVideos for the user's bookmarks (Saved tab).
-func (s *FeedService) GetBookmarkFeed(ctx context.Context, userID uuid.UUID, page, pageSize int, collectionID *string) ([]models.FeedVideo, int64, error) {
+// GetBookmarkFeed returns FeedContents for the user's bookmarks (Saved tab).
+func (s *FeedService) GetBookmarkFeed(ctx context.Context, userID uuid.UUID, page, pageSize int, collectionID *string) ([]models.FeedContent, int64, error) {
 	if s.interactionClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
@@ -552,20 +601,22 @@ func (s *FeedService) GetBookmarkFeed(ctx context.Context, userID uuid.UUID, pag
 	if len(items) == 0 {
 		return nil, total, nil
 	}
-	videoIDs := make([]uuid.UUID, len(items))
+	contentIDs := make([]string, 0, len(items))
 	for i, item := range items {
-		videoIDs[i] = item.VideoID
+		if items[i].ContentID != "" {
+			contentIDs = append(contentIDs, item.ContentID)
+		}
 	}
 	requester := &userID
-	out, err := s.batchGetFeedVideosByVideoIDs(ctx, videoIDs, requester)
+	out, err := s.batchGetFeedContentsByContentIDs(ctx, contentIDs, requester)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-// GetJobPostedFeed returns FeedVideos for jobs posted by creatorID (Jobs Posted tab).
-func (s *FeedService) GetJobPostedFeed(ctx context.Context, creatorID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedVideo, int64, error) {
+// GetJobPostedFeed returns FeedContents for jobs posted by creatorID (Jobs Posted tab).
+func (s *FeedService) GetJobPostedFeed(ctx context.Context, creatorID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
 	if s.jobClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
@@ -576,30 +627,26 @@ func (s *FeedService) GetJobPostedFeed(ctx context.Context, creatorID, requestin
 	if len(jobs) == 0 {
 		return nil, total, nil
 	}
-	videoIDs := make([]uuid.UUID, 0, len(jobs))
+	contentIDs := make([]string, 0, len(jobs))
 	for _, j := range jobs {
-		if j == nil || j.VideoId == "" {
+		if j == nil || j.ContentId == "" {
 			continue
 		}
-		videoID, err := uuid.Parse(j.VideoId)
-		if err != nil {
-			continue
-		}
-		videoIDs = append(videoIDs, videoID)
+		contentIDs = append(contentIDs, j.ContentId)
 	}
-	if len(videoIDs) == 0 {
+	if len(contentIDs) == 0 {
 		return nil, total, nil
 	}
 	requester := &requestingUserID
-	out, err := s.batchGetFeedVideosByVideoIDs(ctx, videoIDs, requester)
+	out, err := s.batchGetFeedContentsByContentIDs(ctx, contentIDs, requester)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-// GetJobDoneFeed returns FeedVideos for jobs completed by userID as worker (Jobs Done tab).
-func (s *FeedService) GetJobDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedVideo, int64, error) {
+// GetJobDoneFeed returns FeedContents for jobs completed by userID as worker (Jobs Done tab).
+func (s *FeedService) GetJobDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
 	if s.jobClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
@@ -623,35 +670,31 @@ func (s *FeedService) GetJobDoneFeed(ctx context.Context, userID, requestingUser
 	if err != nil {
 		return nil, 0, err
 	}
-	videoIDs := make([]uuid.UUID, 0, len(jobIDs))
+	contentIDs := make([]string, 0, len(jobIDs))
 	for _, jobID := range jobIDs {
 		j := jobsMap[jobID]
-		if j == nil || j.VideoId == "" {
+		if j == nil || j.ContentId == "" {
 			continue
 		}
-		videoID, err := uuid.Parse(j.VideoId)
-		if err != nil {
-			continue
-		}
-		videoIDs = append(videoIDs, videoID)
+		contentIDs = append(contentIDs, j.ContentId)
 	}
-	if len(videoIDs) == 0 {
+	if len(contentIDs) == 0 {
 		return nil, total, nil
 	}
 	requester := &requestingUserID
-	out, err := s.batchGetFeedVideosByVideoIDs(ctx, videoIDs, requester)
+	out, err := s.batchGetFeedContentsByContentIDs(ctx, contentIDs, requester)
 	if err != nil {
 		return nil, 0, err
 	}
 	return out, total, nil
 }
 
-// SearchHashtags returns hashtags matching the query (delegates to InternalVideoService).
-func (s *FeedService) SearchHashtags(ctx context.Context, query string, limit int32) ([]*videov1.Hashtag, error) {
-	if s.videoClient == nil {
+// SearchHashtags returns hashtags matching the query from content-service.
+func (s *FeedService) SearchHashtags(ctx context.Context, query string, limit int32) ([]*contentv1.HashtagSummary, error) {
+	if s.contentClient == nil {
 		return nil, errutil.ErrInternal
 	}
-	return s.videoClient.SearchHashtags(ctx, query, limit)
+	return s.contentClient.SearchHashtags(ctx, query, limit)
 }
 
 // UpdateUserLocation updates user's location
@@ -697,31 +740,31 @@ func (s *FeedService) UpdateUserLocation(ctx context.Context, userID uuid.UUID, 
 	return nil
 }
 
-// MarkVideoSeen marks a video as seen
-func (s *FeedService) MarkVideoSeen(ctx context.Context, userID, videoID uuid.UUID, watchTimeMs int, watchPercentage float64) error {
-	seen := &models.SeenVideo{
+// MarkContentSeen marks content as seen.
+func (s *FeedService) MarkContentSeen(ctx context.Context, userID uuid.UUID, contentID string, watchTimeMs int, watchPercentage float64) error {
+	seen := &models.SeenContent{
 		UserID:          userID,
-		VideoID:         videoID,
+		ContentID:       contentID,
 		WatchTimeMs:     watchTimeMs,
 		WatchPercentage: watchPercentage,
 	}
-	return s.feedRepo.MarkVideoSeen(ctx, seen)
+	return s.feedRepo.MarkContentSeen(ctx, seen)
 }
 
-// BatchMarkVideosSeen marks multiple videos as seen
-func (s *FeedService) BatchMarkVideosSeen(ctx context.Context, videos []models.SeenVideo) (int, error) {
-	if err := s.feedRepo.BatchMarkVideosSeen(ctx, videos); err != nil {
+// BatchMarkContentSeen marks multiple content items as seen.
+func (s *FeedService) BatchMarkContentSeen(ctx context.Context, items []models.SeenContent) (int, error) {
+	if err := s.feedRepo.BatchMarkContentSeen(ctx, items); err != nil {
 		return 0, err
 	}
-	return len(videos), nil
+	return len(items), nil
 }
 
-// HideVideo hides a video from user's feeds
-func (s *FeedService) HideVideo(ctx context.Context, userID uuid.UUID, videoID, reason string) error {
+// HideVideo hides content from the user's feeds.
+func (s *FeedService) HideVideo(ctx context.Context, userID uuid.UUID, contentID, reason string) error {
 	hidden := &models.HiddenContent{
 		UserID:      userID,
-		ContentType: models.ContentTypeVideo,
-		ContentID:   videoID,
+		ContentType: models.ContentTypeContent,
+		ContentID:   contentID,
 	}
 	if reason != "" {
 		hidden.Reason.String = reason
@@ -755,112 +798,329 @@ func (s *FeedService) RefreshFeed(ctx context.Context, userID uuid.UUID, feedTyp
 	return s.cache.InvalidateFeed(ctx, userID, feedType, "")
 }
 
-// discoveryVideosToFeed converts InternalVideoService Video list to FeedVideo with scores and interaction state.
-func (s *FeedService) discoveryVideosToFeed(ctx context.Context, userID uuid.UUID, videos []*videov1.Video) ([]models.FeedVideo, error) {
-	if len(videos) == 0 {
+// contentItemsToFeed converts content projections to feed items with interaction and creator enrichment.
+func (s *FeedService) contentItemsToFeed(ctx context.Context, userID uuid.UUID, items []*contentv1.Content, includeOwnerFields bool) ([]models.FeedContent, error) {
+	if len(items) == 0 {
 		return nil, nil
 	}
-	videoIDs := make([]uuid.UUID, 0, len(videos))
-	for _, v := range videos {
-		if v == nil || v.Id == "" {
+	out := make([]models.FeedContent, 0, len(items))
+	for _, item := range items {
+		if item == nil || item.GetContentId() == "" || item.GetHeroMedia() == nil || item.GetHeroMedia().GetMediaAssetId() == "" {
 			continue
 		}
-		id, err := uuid.Parse(v.Id)
+		mediaID, err := uuid.Parse(item.GetHeroMedia().GetMediaAssetId())
 		if err != nil {
 			continue
 		}
-		videoIDs = append(videoIDs, id)
-	}
-	scores, _ := s.videoScoreRepo.GetVideoScores(ctx, videoIDs)
-	out := make([]models.FeedVideo, 0, len(videos))
-	for _, v := range videos {
-		if v == nil || v.Id == "" {
-			continue
+		fv := models.FeedContent{
+			HeroMediaAssetID: mediaID,
 		}
-		id, err := uuid.Parse(v.Id)
-		if err != nil {
-			continue
-		}
-		creatorID, _ := uuid.Parse(v.UserId)
-		fv := models.FeedVideo{
-			VideoID:     id,
-			CreatorID:   creatorID,
-			Hashtags:    v.Hashtags,
-			CreatedAt:   time.Unix(v.CreatedAt, 0),
-			PublishedAt: time.Unix(v.PublishedAt, 0),
-		}
-		if v.Creator != nil {
-			fv.Creator = &models.CreatorSummary{
-				ID:          creatorID,
-				Username:    v.Creator.Username,
-				DisplayName: v.Creator.Username,
-				AvatarURL:   v.Creator.AvatarUrl,
-			}
-			if v.Creator.Id != "" {
-				fv.Creator.ID, _ = uuid.Parse(v.Creator.Id)
-			}
-		}
-		if v.Location != nil {
-			fv.Location = &models.Location{
-				Latitude:  v.Location.Latitude,
-				Longitude: v.Location.Longitude,
-				PlaceName: v.Location.PlaceName,
-			}
-		}
-		if v.Sound != nil {
-			soundID, _ := uuid.Parse(v.Sound.Id)
-			fv.Sound = &models.SoundInfo{
-				ID:       soundID,
-				Title:    v.Sound.Title,
-				Artist:   v.Sound.Artist,
-				CoverURL: v.Sound.CoverUrl,
-				UseCount: v.Sound.UseCount,
-			}
-		}
-		if score := scores[id]; score != nil {
-			fv.ViewCount = score.ViewCount
-			fv.LikeCount = score.LikeCount
-			fv.CommentCount = score.CommentCount
-			fv.ShareCount = score.ShareCount
-			fv.BookmarkCount = score.BookmarkCount
-		}
-		// Owner view: pass through visibility and status for "Processing" / "Draft" UI
-		if v.Visibility != videov1.VideoVisibility_VIDEO_VISIBILITY_UNSPECIFIED {
-			fv.Visibility = v.Visibility.String()
-		}
-		if v.Status != videov1.VideoStatus_VIDEO_STATUS_UNSPECIFIED {
-			fv.VideoStatus = v.Status.String()
+		s.applyContentProjection(&fv, item)
+		if includeOwnerFields {
+			fv.Visibility = contentVisibilityStringFromProto(item.GetVisibility())
+			fv.HeroMediaStatus = strings.TrimSpace(item.GetHeroMedia().GetProcessingStatus())
 		}
 		out = append(out, fv)
 	}
-	s.enrichFeedVideos(ctx, userID, out)
+	out = s.canonicalizeFeedContents(ctx, out)
+	var err error
+	out, err = s.filterBlockedFeedContents(ctx, userID, out)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichFeedContents(ctx, userID, out)
 	return out, nil
 }
 
-// enrichFeedVideos runs interaction state, creator, video summary, and job summary enrichment on the slice in place.
-func (s *FeedService) enrichFeedVideos(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
+func (s *FeedService) filterBlockedFeedContents(ctx context.Context, userID uuid.UUID, items []models.FeedContent) ([]models.FeedContent, error) {
+	if userID == uuid.Nil || s.userClient == nil || len(items) == 0 {
+		return items, nil
+	}
+	targetIDs := make([]uuid.UUID, 0, len(items))
+	for _, item := range items {
+		if item.CreatorID == uuid.Nil || item.CreatorID == userID {
+			continue
+		}
+		targetIDs = append(targetIDs, item.CreatorID)
+	}
+	blockedMap, err := s.userClient.GetBlockedUserIDs(ctx, userID, targetIDs)
+	if err != nil {
+		log.Printf("Feed: failed to resolve blocked creators for %s: %v", userID, err)
+		return nil, fmt.Errorf("resolve blocked creators: %w", err)
+	}
+	if len(blockedMap) == 0 {
+		return items, nil
+	}
+	filtered := make([]models.FeedContent, 0, len(items))
+	for _, item := range items {
+		if item.CreatorID != uuid.Nil && blockedMap[item.CreatorID] {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered, nil
+}
+
+func (s *FeedService) isCreatorBlocked(ctx context.Context, viewerID, creatorID uuid.UUID) (bool, error) {
+	if viewerID == uuid.Nil || creatorID == uuid.Nil || viewerID == creatorID || s.userClient == nil {
+		return false, nil
+	}
+	blockedMap, err := s.userClient.GetBlockedUserIDs(ctx, viewerID, []uuid.UUID{creatorID})
+	if err != nil {
+		log.Printf("Feed: failed to resolve block status for viewer %s and creator %s: %v", viewerID, creatorID, err)
+		return false, fmt.Errorf("resolve block status: %w", err)
+	}
+	return blockedMap[creatorID], nil
+}
+
+func (s *FeedService) canonicalizeFeedContents(ctx context.Context, videos []models.FeedContent) []models.FeedContent {
+	if s.contentClient == nil || len(videos) == 0 {
+		return videos
+	}
+
+	contentIDs := make([]string, 0, len(videos))
+	seenContentIDs := make(map[string]struct{}, len(videos))
+	mediaAssetIDs := make([]string, 0, len(videos))
+	seenMediaAssetIDs := make(map[string]struct{}, len(videos))
+	for i := range videos {
+		contentID := strings.TrimSpace(videos[i].ContentID)
+		if contentID != "" {
+			if _, ok := seenContentIDs[contentID]; !ok {
+				seenContentIDs[contentID] = struct{}{}
+				contentIDs = append(contentIDs, contentID)
+			}
+			continue
+		}
+		mediaAssetID := strings.TrimSpace(videos[i].HeroMediaAssetID.String())
+		if mediaAssetID == "" {
+			continue
+		}
+		if _, ok := seenMediaAssetIDs[mediaAssetID]; ok {
+			continue
+		}
+		seenMediaAssetIDs[mediaAssetID] = struct{}{}
+		mediaAssetIDs = append(mediaAssetIDs, mediaAssetID)
+	}
+
+	contentsByID := map[string]*contentv1.Content{}
+	if len(contentIDs) > 0 {
+		items, err := s.contentClient.BatchGetContentsByIDs(ctx, contentIDs)
+		if err != nil {
+			log.Printf("Feed: failed to hydrate content by IDs: %v", err)
+		} else {
+			contentsByID = items
+		}
+	}
+
+	contentsByMedia := map[string]*contentv1.Content{}
+	if len(mediaAssetIDs) > 0 {
+		items, err := s.contentClient.BatchGetContentsByHeroMediaAssetIDs(ctx, mediaAssetIDs)
+		if err != nil {
+			log.Printf("Feed: failed to canonicalize feed videos by media asset: %v", err)
+		} else {
+			contentsByMedia = items
+		}
+	}
+
+	out := make([]models.FeedContent, 0, len(videos))
+	for _, video := range videos {
+		var content *contentv1.Content
+		if contentID := strings.TrimSpace(video.ContentID); contentID != "" {
+			content = contentsByID[contentID]
+		}
+		if content == nil && video.HeroMediaAssetID != uuid.Nil {
+			content = contentsByMedia[video.HeroMediaAssetID.String()]
+		}
+		if content == nil {
+			continue
+		}
+		s.applyContentProjection(&video, content)
+		out = append(out, video)
+	}
+	return out
+}
+
+func (s *FeedService) applyContentProjection(video *models.FeedContent, content *contentv1.Content) {
+	if video == nil || content == nil {
+		return
+	}
+	video.ContentID = content.GetContentId()
+	video.ContentType = contentTypeFromContentProto(content.GetContentType())
+	video.VisibilityState = visibilityStateFromContentProto(content.GetState(), content.GetVisibility())
+	if creatorID, err := uuid.Parse(content.GetCreatorId()); err == nil {
+		video.CreatorID = creatorID
+	}
+	hero := content.GetHeroMedia()
+	if hero != nil {
+		if hero.GetMediaAssetId() != "" {
+			if mediaID, err := uuid.Parse(hero.GetMediaAssetId()); err == nil {
+				video.HeroMediaAssetID = mediaID
+			}
+		}
+		if video.HeroMediaSummary == nil {
+			video.HeroMediaSummary = &models.HeroMediaSummary{}
+		}
+		if hero.GetHlsUrl() != "" {
+			video.HeroMediaSummary.HlsUrl = hero.GetHlsUrl()
+		}
+		if hero.GetThumbnailUrl() != "" {
+			video.HeroMediaSummary.ThumbnailUrl = hero.GetThumbnailUrl()
+		}
+	}
+	if caption := strings.TrimSpace(content.GetCaption()); caption != "" {
+		if video.HeroMediaSummary == nil {
+			video.HeroMediaSummary = &models.HeroMediaSummary{}
+		}
+		video.HeroMediaSummary.Caption = caption
+	}
+	video.Hashtags = append(video.Hashtags[:0], content.GetHashtags()...)
+	if location := content.GetLocation(); location != nil {
+		video.Location = &models.Location{
+			Latitude:  location.GetLatitude(),
+			Longitude: location.GetLongitude(),
+			PlaceName: location.GetPlaceName(),
+		}
+	}
+	if content.GetJob() != nil {
+		video.JobSummary = contentJobToSummary(content.GetJob())
+	}
+}
+
+func contentJobToSummary(job *contentv1.JobExtensionSummary) *models.JobSummary {
+	if job == nil {
+		return nil
+	}
+	return &models.JobSummary{
+		JobID:          job.GetJobId(),
+		Title:          job.GetTitle(),
+		EstimatedPrice: job.GetEstimatedPrice(),
+		AcceptedPrice:  job.GetAcceptedPrice(),
+		Currency:       job.GetCurrency(),
+		JobStatus:      job.GetJobStatus(),
+		BidCount:       job.GetBidCount(),
+		LocationName:   job.GetLocationName(),
+		Urgency:        job.GetUrgency(),
+	}
+}
+
+func contentTypeFromContentProto(v contentv1.ContentType) string {
+	switch v {
+	case contentv1.ContentType_CONTENT_TYPE_JOB_POST:
+		return "job_post"
+	default:
+		return "video_post"
+	}
+}
+
+func visibilityStateFromContentProto(state contentv1.ContentState, visibility contentv1.ContentVisibility) string {
+	switch state {
+	case contentv1.ContentState_CONTENT_STATE_ARCHIVED:
+		return "archived"
+	case contentv1.ContentState_CONTENT_STATE_TOMBSTONED:
+		return "tombstoned"
+	case contentv1.ContentState_CONTENT_STATE_DRAFT:
+		return "draft"
+	}
+	switch visibility {
+	case contentv1.ContentVisibility_CONTENT_VISIBILITY_PRIVATE:
+		return "private"
+	case contentv1.ContentVisibility_CONTENT_VISIBILITY_HIDDEN:
+		return "hidden"
+	default:
+		return "public"
+	}
+}
+
+func contentVisibilityStringFromProto(visibility contentv1.ContentVisibility) string {
+	switch visibility {
+	case contentv1.ContentVisibility_CONTENT_VISIBILITY_PRIVATE:
+		return "private"
+	case contentv1.ContentVisibility_CONTENT_VISIBILITY_HIDDEN:
+		return "hidden"
+	default:
+		return "public"
+	}
+}
+
+// enrichFeedContents runs interaction state, creator, video summary, and job summary enrichment on the slice in place.
+func (s *FeedService) enrichFeedContents(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
+	canonical := s.canonicalizeFeedContents(ctx, videos)
+	if len(canonical) == len(videos) {
+		copy(videos, canonical)
+	}
+	s.enrichWithEngagementScores(ctx, videos)
 	s.enrichWithInteractionState(ctx, userID, videos)
 	s.enrichWithCreator(ctx, videos)
-	s.enrichWithVideoSummary(ctx, videos)
 	s.enrichWithJobSummary(ctx, userID, videos)
 }
 
+func (s *FeedService) enrichWithEngagementScores(ctx context.Context, videos []models.FeedContent) {
+	if s.contentScoreRepo == nil || len(videos) == 0 {
+		return
+	}
+	contentIDs := make([]uuid.UUID, 0, len(videos))
+	seen := make(map[uuid.UUID]struct{}, len(videos))
+	for i := range videos {
+		contentID, err := uuid.Parse(strings.TrimSpace(videos[i].ContentID))
+		if err != nil {
+			continue
+		}
+		if _, exists := seen[contentID]; exists {
+			continue
+		}
+		seen[contentID] = struct{}{}
+		contentIDs = append(contentIDs, contentID)
+	}
+	scores, err := s.contentScoreRepo.GetContentScores(ctx, contentIDs)
+	if err != nil {
+		log.Printf("Feed: failed to get content scores: %v", err)
+		return
+	}
+	for i := range videos {
+		contentID, err := uuid.Parse(strings.TrimSpace(videos[i].ContentID))
+		if err != nil {
+			continue
+		}
+		score := scores[contentID]
+		if score == nil {
+			continue
+		}
+		if videos[i].CreatorID == uuid.Nil {
+			videos[i].CreatorID = score.CreatorID
+		}
+		videos[i].ViewCount = score.ViewCount
+		videos[i].LikeCount = score.LikeCount
+		videos[i].CommentCount = score.CommentCount
+		videos[i].ShareCount = score.ShareCount
+		videos[i].BookmarkCount = score.BookmarkCount
+		if videos[i].CreatedAt.IsZero() {
+			videos[i].CreatedAt = score.CreatedAt
+		}
+		if videos[i].PublishedAt.IsZero() {
+			videos[i].PublishedAt = score.CreatedAt
+		}
+	}
+}
+
 // enrichWithInteractionState sets is_liked, is_bookmarked, is_following_creator, is_commented on videos using the interaction service.
-func (s *FeedService) enrichWithInteractionState(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
+func (s *FeedService) enrichWithInteractionState(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
 	if s.interactionClient == nil || !s.interactionEnabled || len(videos) == 0 || userID == uuid.Nil {
 		return
 	}
-	videoIDs := make([]uuid.UUID, len(videos))
+	contentIDs := make([]string, 0, len(videos))
 	for i := range videos {
-		videoIDs[i] = videos[i].VideoID
+		if videos[i].ContentID == "" {
+			continue
+		}
+		contentIDs = append(contentIDs, videos[i].ContentID)
 	}
-	states, err := s.interactionClient.BatchGetVideoInteractionStates(ctx, userID, videoIDs)
+	states, err := s.interactionClient.BatchGetContentInteractionStates(ctx, userID, contentIDs)
 	if err != nil {
 		log.Printf("Feed: failed to get interaction states: %v", err)
 		return
 	}
 	for i := range videos {
-		if state, ok := states[videos[i].VideoID]; ok {
+		if state, ok := states[videos[i].ContentID]; ok {
 			videos[i].IsLiked = state.IsLiked
 			videos[i].IsBookmarked = state.IsBookmarked
 			videos[i].IsFollowingCreator = state.IsFollowingCreator
@@ -870,7 +1130,7 @@ func (s *FeedService) enrichWithInteractionState(ctx context.Context, userID uui
 }
 
 // enrichWithCreator attaches creator summaries from the user service (when userClient is set).
-func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.FeedVideo) {
+func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.FeedContent) {
 	if s.userClient == nil || len(videos) == 0 {
 		return
 	}
@@ -895,42 +1155,19 @@ func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.Fee
 	}
 }
 
-// enrichWithVideoSummary attaches playback URLs and caption from the video service (when videoClient is set).
-func (s *FeedService) enrichWithVideoSummary(ctx context.Context, videos []models.FeedVideo) {
-	if s.videoClient == nil || len(videos) == 0 {
-		return
-	}
-	videoIDs := make([]string, len(videos))
-	for i := range videos {
-		videoIDs[i] = videos[i].VideoID.String()
-	}
-	playbackMap, err := s.videoClient.BatchGetPlaybackURLs(ctx, videoIDs)
-	if err != nil {
-		log.Printf("Feed: failed to get playback URLs: %v", err)
-		return
-	}
-	for i := range videos {
-		info := playbackMap[videos[i].VideoID.String()]
-		if info != nil {
-			videos[i].VideoSummary = &models.VideoSummary{
-				HlsUrl:       info.HlsUrl,
-				ThumbnailUrl: info.ThumbnailUrl,
-				Caption:      info.Caption,
-			}
-		}
-	}
-}
-
-// enrichWithJobSummary sets is_job and job summary for videos that have an associated job (InternalJobService.BatchGetJobsByVideoIds).
-func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID, videos []models.FeedVideo) {
+// enrichWithJobSummary attaches job summary data for content items that have an
+// associated job.
+func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
 	if s.jobClient == nil || len(videos) == 0 {
 		return
 	}
-	videoIDs := make([]string, len(videos))
+	contentIDs := make([]string, 0, len(videos))
 	for i := range videos {
-		videoIDs[i] = videos[i].VideoID.String()
+		if videos[i].ContentID != "" {
+			contentIDs = append(contentIDs, videos[i].ContentID)
+		}
 	}
-	jobs := s.fetchJobsByVideoIDs(ctx, videoIDs)
+	jobs := s.fetchJobsByContentIDs(ctx, contentIDs)
 	if len(jobs) == 0 {
 		return
 	}
@@ -950,9 +1187,8 @@ func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID
 		}
 	}
 	for i := range videos {
-		vid := videos[i].VideoID.String()
-		if job := jobs[vid]; job != nil {
-			videos[i].IsJob = true
+		if job := jobs[videos[i].ContentID]; job != nil {
+			videos[i].ContentType = "job_post"
 			summary := jobProtoToSummary(job)
 			if summary != nil {
 				if state := bidStates[job.Id]; state != nil {
@@ -1005,98 +1241,98 @@ type SharePreviewOutput struct {
 	LikeCount        int64
 	CommentCount     int64
 	ShareCount       int64
-	IsJob            bool
 	Job              *models.JobSummary
 }
 
-// batchGetFeedVideosByVideoIDs builds FeedVideo payloads for multiple video IDs using batched RPCs.
-// Preserves input order; skips videos that are not public/ready (no BatchGetPlaybackURLs entry).
-// Use this instead of calling GetFeedVideoByVideoID in a loop to avoid N+1 queries.
-func (s *FeedService) batchGetFeedVideosByVideoIDs(ctx context.Context, videoIDs []uuid.UUID, requestingUserID *uuid.UUID) ([]models.FeedVideo, error) {
-	if s.videoClient == nil || len(videoIDs) == 0 {
+// batchGetFeedContentsByContentIDs builds FeedContent payloads for multiple content IDs using batched RPCs.
+func (s *FeedService) batchGetFeedContentsByContentIDs(ctx context.Context, contentIDs []string, requestingUserID *uuid.UUID) ([]models.FeedContent, error) {
+	if s.contentClient == nil || len(contentIDs) == 0 {
 		return nil, nil
 	}
-	ids := make([]string, len(videoIDs))
-	for i, id := range videoIDs {
-		ids[i] = id.String()
-	}
-	playbackMap, err := s.videoClient.BatchGetPlaybackURLs(ctx, ids)
+	contents, err := s.contentClient.BatchGetContentsByIDs(ctx, contentIDs)
 	if err != nil {
 		return nil, err
 	}
-	if len(playbackMap) == 0 {
+	if len(contents) == 0 {
 		return nil, nil
 	}
-	// Filter to only videos with playback info
-	readyIDs := make([]uuid.UUID, 0, len(videoIDs))
-	for _, id := range videoIDs {
-		if playbackMap[id.String()] != nil {
-			readyIDs = append(readyIDs, id)
+	orderedContents := make([]*contentv1.Content, 0, len(contentIDs))
+	for _, contentID := range contentIDs {
+		if content := contents[contentID]; content != nil {
+			orderedContents = append(orderedContents, content)
 		}
 	}
-	if len(readyIDs) == 0 {
-		return nil, nil
-	}
-	scores, _ := s.videoScoreRepo.GetVideoScores(ctx, readyIDs)
-	out := make([]models.FeedVideo, 0, len(readyIDs))
-	for _, id := range readyIDs {
-		info := playbackMap[id.String()]
-		if info == nil {
+	out := make([]models.FeedContent, 0, len(orderedContents))
+	for _, content := range orderedContents {
+		hero := content.GetHeroMedia()
+		if hero == nil || hero.GetMediaAssetId() == "" {
 			continue
 		}
-		fv := models.FeedVideo{
-			VideoID: id,
-			VideoSummary: &models.VideoSummary{
-				HlsUrl:       info.HlsUrl,
-				ThumbnailUrl: info.ThumbnailUrl,
-				Caption:      info.Caption,
-			},
+		videoID, err := uuid.Parse(hero.GetMediaAssetId())
+		if err != nil {
+			continue
 		}
-		if score := scores[id]; score != nil {
-			fv.CreatorID = score.CreatorID
-			fv.ViewCount = score.ViewCount
-			fv.LikeCount = score.LikeCount
-			fv.CommentCount = score.CommentCount
-			fv.ShareCount = score.ShareCount
-			fv.BookmarkCount = score.BookmarkCount
-			fv.CreatedAt = score.CreatedAt
-			fv.PublishedAt = score.CreatedAt
-		}
+		fv := models.FeedContent{HeroMediaAssetID: videoID}
+		s.applyContentProjection(&fv, content)
 		out = append(out, fv)
 	}
 	userID := uuid.Nil
 	if requestingUserID != nil {
 		userID = *requestingUserID
 	}
+	out, err = s.filterBlockedFeedContents(ctx, userID, out)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichWithEngagementScores(ctx, out)
 	s.enrichWithCreator(ctx, out)
 	s.enrichWithJobSummary(ctx, userID, out)
 	s.enrichWithInteractionState(ctx, userID, out)
 	return out, nil
 }
 
-// GetFeedVideoByVideoID builds a canonical FeedVideo payload for a single video_id.
-// It relies on BatchGetPlaybackURLs as the readiness/public gate and enriches counts/creator/job.
-func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UUID, requestingUserID *uuid.UUID) (*models.FeedVideo, error) {
-	if s.videoClient == nil {
+// GetFeedContentByContentID builds a canonical FeedContent payload for a single content_id.
+// It relies on content-service as the source of truth and enriches counts/creator/job.
+func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID string, requestingUserID *uuid.UUID) (*models.FeedContent, error) {
+	if s.contentClient == nil {
 		return nil, errutil.ErrUnavailable
 	}
-	playbackMap, err := s.videoClient.BatchGetPlaybackURLs(ctx, []string{videoID.String()})
+	contents, err := s.contentClient.BatchGetContentsByIDs(ctx, []string{contentID})
 	if err != nil {
 		return nil, err
 	}
-	info := playbackMap[videoID.String()]
-	if info == nil {
+	content := contents[contentID]
+	if content == nil || content.GetHeroMedia() == nil || content.GetHeroMedia().GetMediaAssetId() == "" {
 		return nil, errutil.ErrNotFound
 	}
-	out := &models.FeedVideo{
-		VideoID: videoID,
-		VideoSummary: &models.VideoSummary{
-			HlsUrl:       info.HlsUrl,
-			ThumbnailUrl: info.ThumbnailUrl,
-			Caption:      info.Caption,
-		},
+	if content.GetState() != contentv1.ContentState_CONTENT_STATE_LIVE || content.GetVisibility() != contentv1.ContentVisibility_CONTENT_VISIBILITY_PUBLIC {
+		return nil, errutil.ErrNotFound
 	}
-	score, _ := s.videoScoreRepo.GetVideoScore(ctx, videoID)
+	videoID, err := uuid.Parse(content.GetHeroMedia().GetMediaAssetId())
+	if err != nil {
+		return nil, errutil.ErrNotFound
+	}
+	if strings.TrimSpace(content.GetHeroMedia().GetHlsUrl()) == "" {
+		return nil, errutil.ErrNotFound
+	}
+	out := &models.FeedContent{
+		HeroMediaAssetID: videoID,
+	}
+	s.applyContentProjection(out, content)
+	if requestingUserID != nil && *requestingUserID != uuid.Nil && out.CreatorID != uuid.Nil {
+		blocked, err := s.isCreatorBlocked(ctx, *requestingUserID, out.CreatorID)
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			return nil, errutil.ErrNotFound
+		}
+	}
+	contentUUID, parseErr := uuid.Parse(strings.TrimSpace(contentID))
+	if parseErr != nil {
+		return nil, errutil.ErrInvalidInput
+	}
+	score, _ := s.contentScoreRepo.GetContentScore(ctx, contentUUID)
 	if score != nil {
 		out.CreatorID = score.CreatorID
 		out.ViewCount = score.ViewCount
@@ -1108,26 +1344,26 @@ func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UU
 		out.PublishedAt = score.CreatedAt
 	} else if s.interactionClient != nil {
 		// Fallback: if projection row is missing, fetch counters from interaction source-of-truth.
-		stats, statsErr := s.interactionClient.GetVideoEngagementStats(ctx, videoID)
+		stats, statsErr := s.interactionClient.GetContentEngagementStats(ctx, contentID)
 		if statsErr == nil && stats != nil {
 			out.ViewCount = stats.ViewCount
 			out.LikeCount = stats.LikeCount
 			out.CommentCount = stats.CommentCount
 			out.ShareCount = stats.ShareCount
 			out.BookmarkCount = stats.BookmarkCount
-			if upsertErr := s.videoScoreRepo.UpsertEngagementCounts(
+			if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
 				ctx,
-				videoID,
+				contentUUID,
 				stats.ViewCount,
 				stats.LikeCount,
 				stats.CommentCount,
 				stats.ShareCount,
 				stats.BookmarkCount,
 			); upsertErr != nil {
-				log.Printf("Feed: failed to backfill missing video_score row for %s: %v", videoID, upsertErr)
+				log.Printf("Feed: failed to backfill missing content_score row for %s: %v", contentUUID, upsertErr)
 			}
 		}
-		s.enqueueFallbackVideoID(videoID)
+		s.enqueueFallbackContentID(contentUUID)
 	}
 	if out.CreatorID != uuid.Nil && s.userClient != nil {
 		summaries, _ := s.userClient.GetUsersBatch(ctx, []uuid.UUID{out.CreatorID})
@@ -1136,53 +1372,50 @@ func (s *FeedService) GetFeedVideoByVideoID(ctx context.Context, videoID uuid.UU
 		}
 	}
 	if s.jobClient != nil {
-		jobs := s.fetchJobsByVideoIDs(ctx, []string{videoID.String()})
-		if job := jobs[videoID.String()]; job != nil {
-			out.IsJob = true
+		jobs := s.fetchJobsByContentIDs(ctx, []string{contentID})
+		if job := jobs[contentID]; job != nil {
 			out.JobSummary = jobProtoToSummary(job)
-		} else {
-			log.Printf("Feed: job mapping miss for video_id=%s", videoID)
 		}
 	}
 	if requestingUserID != nil && *requestingUserID != uuid.Nil {
-		v := []models.FeedVideo{*out}
+		v := []models.FeedContent{*out}
 		s.enrichWithInteractionState(ctx, *requestingUserID, v)
 		*out = v[0]
 	}
 	return out, nil
 }
 
-func (s *FeedService) fetchJobsByVideoIDs(ctx context.Context, videoIDs []string) map[string]*jobv1.Job {
-	if s.jobClient == nil || len(videoIDs) == 0 {
+func (s *FeedService) fetchJobsByContentIDs(ctx context.Context, contentIDs []string) map[string]*jobv1.Job {
+	if s.jobClient == nil || len(contentIDs) == 0 {
 		return nil
 	}
-	jobs, err := s.jobClient.BatchGetJobsByVideoIds(ctx, videoIDs)
+	jobs, err := s.jobClient.BatchGetJobsByContentIds(ctx, contentIDs)
 	if err != nil {
-		log.Printf("Feed: BatchGetJobsByVideoIds failed: %v", err)
+		log.Printf("Feed: BatchGetJobsByContentIds failed: %v", err)
 		return nil
 	}
 	return jobs
 }
 
-func (s *FeedService) enqueueFallbackVideoID(videoID uuid.UUID) {
+func (s *FeedService) enqueueFallbackContentID(contentID uuid.UUID) {
 	s.backfillMu.Lock()
 	defer s.backfillMu.Unlock()
-	if len(s.fallbackVideoIDs) >= s.config.ProjectionFallbackQueueMax {
+	if len(s.fallbackContentIDs) >= s.config.ProjectionFallbackQueueMax {
 		return
 	}
-	s.fallbackVideoIDs[videoID] = struct{}{}
+	s.fallbackContentIDs[contentID] = struct{}{}
 }
 
-func (s *FeedService) dequeueFallbackVideoIDs(max int) []uuid.UUID {
+func (s *FeedService) dequeueFallbackContentIDs(max int) []uuid.UUID {
 	if max <= 0 {
 		max = 100
 	}
 	s.backfillMu.Lock()
 	defer s.backfillMu.Unlock()
 	out := make([]uuid.UUID, 0, max)
-	for id := range s.fallbackVideoIDs {
+	for id := range s.fallbackContentIDs {
 		out = append(out, id)
-		delete(s.fallbackVideoIDs, id)
+		delete(s.fallbackContentIDs, id)
 		if len(out) >= max {
 			break
 		}
@@ -1205,10 +1438,10 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 		if s.interactionClient == nil {
 			return
 		}
-		ids := s.dequeueFallbackVideoIDs(batchSize)
+		ids := s.dequeueFallbackContentIDs(batchSize)
 		if len(ids) < batchSize {
 			remaining := batchSize - len(ids)
-			recent, err := s.videoScoreRepo.ListRecentVideoIDs(ctx, remaining)
+			recent, err := s.contentScoreRepo.ListRecentContentIDs(ctx, remaining)
 			if err == nil {
 				seen := make(map[uuid.UUID]bool, len(ids))
 				for _, id := range ids {
@@ -1222,11 +1455,11 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 			}
 		}
 		for _, id := range ids {
-			stats, err := s.interactionClient.GetVideoEngagementStats(ctx, id)
+			stats, err := s.interactionClient.GetContentEngagementStats(ctx, id.String())
 			if err != nil || stats == nil {
 				continue
 			}
-			if upsertErr := s.videoScoreRepo.UpsertEngagementCounts(
+			if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
 				ctx,
 				id,
 				stats.ViewCount,
@@ -1251,25 +1484,23 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 	}
 }
 
-// GetSharePreview aggregates share-preview data for a video using existing APIs only:
-// BatchGetPlaybackURLs (thumbnail, caption), GetVideoScore (counts, creator_id), GetUsersBatch (creator name, avatar).
-// Returns errutil.ErrNotFound if the video is not public/ready (no BatchGetPlaybackURLs entry).
-func (s *FeedService) GetSharePreview(ctx context.Context, videoID uuid.UUID) (*SharePreviewOutput, error) {
-	fv, err := s.GetFeedVideoByVideoID(ctx, videoID, nil)
+// GetSharePreview aggregates share-preview data for a content item using the content projection,
+// content scores, and user summaries. Returns errutil.ErrNotFound when the content is not public/live.
+func (s *FeedService) GetSharePreview(ctx context.Context, contentID string) (*SharePreviewOutput, error) {
+	fv, err := s.GetFeedContentByContentID(ctx, contentID, nil)
 	if err != nil {
 		return nil, err
 	}
 	out := &SharePreviewOutput{
-		ThumbnailURL: fv.VideoSummary.ThumbnailUrl,
-		Caption:      fv.VideoSummary.Caption,
+		ThumbnailURL: fv.HeroMediaSummary.ThumbnailUrl,
+		Caption:      fv.HeroMediaSummary.Caption,
 		LikeCount:    fv.LikeCount,
 		CommentCount: fv.CommentCount,
 		ShareCount:   fv.ShareCount,
-		IsJob:        fv.IsJob,
 		Job:          fv.JobSummary,
 	}
 	base := strings.TrimSuffix(s.config.ShareLinkBaseURL, "/")
-	out.AppDeepLink = base + "/v/" + videoID.String()
+	out.AppDeepLink = base + "/v/" + contentID
 	if fv.Creator != nil {
 		out.CreatorName = fv.Creator.Username
 		out.CreatorAvatarURL = fv.Creator.AvatarURL
@@ -1279,9 +1510,9 @@ func (s *FeedService) GetSharePreview(ctx context.Context, videoID uuid.UUID) (*
 
 // Helper methods
 
-func (s *FeedService) videoScoreToFeedVideo(score *models.VideoScore, reasonType string) models.FeedVideo {
-	video := models.FeedVideo{
-		VideoID:       score.VideoID,
+func (s *FeedService) contentScoreToFeedContent(score *models.ContentScore, reasonType string) models.FeedContent {
+	video := models.FeedContent{
+		ContentID:     score.ContentID.String(),
 		CreatorID:     score.CreatorID,
 		ViewCount:     score.ViewCount,
 		LikeCount:     score.LikeCount,
@@ -1306,31 +1537,31 @@ func (s *FeedService) videoScoreToFeedVideo(score *models.VideoScore, reasonType
 	return video
 }
 
-func (s *FeedService) filterVideos(videos []models.FeedVideo, hiddenVideos, hiddenCreators, seenVideos []uuid.UUID) []models.FeedVideo {
-	hiddenVideoSet := make(map[uuid.UUID]bool, len(hiddenVideos))
-	for _, id := range hiddenVideos {
-		hiddenVideoSet[id] = true
+func (s *FeedService) filterFeedItems(videos []models.FeedContent, hiddenContents, hiddenCreators, seenContents []string) []models.FeedContent {
+	hiddenContentSet := make(map[string]bool, len(hiddenContents))
+	for _, id := range hiddenContents {
+		hiddenContentSet[id] = true
 	}
 
-	hiddenCreatorSet := make(map[uuid.UUID]bool, len(hiddenCreators))
+	hiddenCreatorSet := make(map[string]bool, len(hiddenCreators))
 	for _, id := range hiddenCreators {
 		hiddenCreatorSet[id] = true
 	}
 
-	seenSet := make(map[uuid.UUID]bool, len(seenVideos))
-	for _, id := range seenVideos {
+	seenSet := make(map[string]bool, len(seenContents))
+	for _, id := range seenContents {
 		seenSet[id] = true
 	}
 
-	result := make([]models.FeedVideo, 0, len(videos))
+	result := make([]models.FeedContent, 0, len(videos))
 	for _, v := range videos {
-		if hiddenVideoSet[v.VideoID] {
+		if hiddenContentSet[v.ContentID] {
 			continue
 		}
-		if hiddenCreatorSet[v.CreatorID] {
+		if hiddenCreatorSet[v.CreatorID.String()] {
 			continue
 		}
-		if seenSet[v.VideoID] {
+		if seenSet[v.ContentID] {
 			continue
 		}
 		result = append(result, v)
@@ -1338,7 +1569,7 @@ func (s *FeedService) filterVideos(videos []models.FeedVideo, hiddenVideos, hidd
 	return result
 }
 
-func (s *FeedService) rankVideos(ctx context.Context, videos []models.FeedVideo, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedVideo {
+func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedContent, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedContent {
 	// Simple scoring for now - will be replaced with ML service
 	for i := range videos {
 		score := 0.0
@@ -1403,7 +1634,7 @@ func (s *FeedService) rankVideos(ctx context.Context, videos []models.FeedVideo,
 	return videos
 }
 
-func (s *FeedService) rankFollowingVideos(videos []models.FeedVideo) []models.FeedVideo {
+func (s *FeedService) rankFollowingItems(videos []models.FeedContent) []models.FeedContent {
 	sort.Slice(videos, func(i, j int) bool {
 		iTime := videos[i].CreatedAt.Unix()
 		jTime := videos[j].CreatedAt.Unix()

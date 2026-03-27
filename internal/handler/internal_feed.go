@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"errors"
 
 	"connectrpc.com/connect"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
@@ -27,15 +26,10 @@ func NewInternalFeedServiceHandler(feedService *service.FeedService) *InternalFe
 // Ensure InternalFeedServiceHandler implements the interface
 var _ feedv1connect.InternalFeedServiceHandler = (*InternalFeedServiceHandler)(nil)
 
-// GetFeedStats returns feed engagement stats
-func (h *InternalFeedServiceHandler) GetFeedStats(ctx context.Context, req *connect.Request[feedv1.GetFeedStatsRequest]) (*connect.Response[feedv1.GetFeedStatsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("GetFeedStats is not implemented"))
-}
-
-// GetFeedVideoByVideoId returns one canonical FeedVideo payload by video_id for internal consumers.
-func (h *InternalFeedServiceHandler) GetFeedVideoByVideoId(ctx context.Context, req *connect.Request[feedv1.GetFeedVideoByVideoIdRequest]) (*connect.Response[feedv1.GetFeedVideoByVideoIdResponse], error) {
-	videoID, err := uuid.Parse(req.Msg.VideoId)
-	if err != nil {
+// GetFeedItemByContentId returns one canonical FeedItem payload by content_id for internal consumers.
+func (h *InternalFeedServiceHandler) GetFeedItemByContentId(ctx context.Context, req *connect.Request[feedv1.GetFeedItemByContentIdRequest]) (*connect.Response[feedv1.GetFeedItemByContentIdResponse], error) {
+	contentID := req.Msg.GetContentId()
+	if contentID == "" {
 		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
 	}
 	var requester *uuid.UUID
@@ -46,24 +40,24 @@ func (h *InternalFeedServiceHandler) GetFeedVideoByVideoId(ctx context.Context, 
 		}
 		requester = &parsed
 	}
-	video, err := h.feedService.GetFeedVideoByVideoID(ctx, videoID, requester)
+	item, err := h.feedService.GetFeedContentByContentID(ctx, contentID, requester)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
-	videos := feedVideosToProto([]models.FeedVideo{*video})
-	if len(videos) == 0 {
+	items := feedItemsToProto([]models.FeedContent{*item})
+	if len(items) == 0 {
 		return nil, errutil.ToConnectError(errutil.ErrNotFound)
 	}
-	return connect.NewResponse(&feedv1.GetFeedVideoByVideoIdResponse{Video: videos[0]}), nil
+	return connect.NewResponse(&feedv1.GetFeedItemByContentIdResponse{Item: items[0]}), nil
 }
 
-// GetSharePreview returns aggregated share-preview data for a video (for share-link-service).
+// GetSharePreview returns aggregated share-preview data for a content item (for share-link-service).
 func (h *InternalFeedServiceHandler) GetSharePreview(ctx context.Context, req *connect.Request[feedv1.GetSharePreviewRequest]) (*connect.Response[feedv1.GetSharePreviewResponse], error) {
-	videoID, err := uuid.Parse(req.Msg.VideoId)
-	if err != nil {
+	contentID := req.Msg.GetContentId()
+	if contentID == "" {
 		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
 	}
-	out, err := h.feedService.GetSharePreview(ctx, videoID)
+	out, err := h.feedService.GetSharePreview(ctx, contentID)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -76,7 +70,6 @@ func (h *InternalFeedServiceHandler) GetSharePreview(ctx context.Context, req *c
 		LikeCount:        out.LikeCount,
 		CommentCount:     out.CommentCount,
 		ShareCount:       out.ShareCount,
-		IsJob:            &out.IsJob,
 		Job:              jobSummaryToProto(out.Job),
 	}), nil
 }

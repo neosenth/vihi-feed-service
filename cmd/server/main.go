@@ -16,6 +16,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/jobclient"
@@ -24,7 +25,6 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/videoclient"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
@@ -71,15 +71,10 @@ func main() {
 	// Initialize repositories
 	feedRepo := repository.NewFeedRepository(db)
 	locationRepo := repository.NewLocationRepository(db)
-	videoScoreRepo := repository.NewVideoScoreRepository(db)
+	contentScoreRepo := repository.NewContentScoreRepository(db)
 
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
-
-	// Initialize consumers (same pattern as vihi-video-worker: Start() no arg, defer Stop())
-	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, videoScoreRepo, feedRepo, feedCache)
-	eventsConsumer.Start()
-	defer eventsConsumer.Stop()
 
 	// Initialize ML client
 	mlClient := mlclient.NewClient(&cfg.FeedML)
@@ -91,12 +86,16 @@ func main() {
 		log.Println("Interaction service enabled for feed enrichment")
 	}
 
-	// Initialize video client for discovery (GetVideosByHashtag, GetVideosByLocation, SearchVideos, SearchHashtags)
-	var videoClient *videoclient.Client
-	if cfg.Video.ServiceURL != "" {
-		videoClient = videoclient.NewClient(cfg.Video.ServiceURL, cfg.Video.Timeout)
-		log.Println("Video service (InternalVideoService) enabled for discovery")
+	var contentClient *contentclient.Client
+	if cfg.Content.ServiceURL != "" {
+		contentClient = contentclient.NewClient(cfg.Content.ServiceURL, cfg.Content.Timeout)
+		log.Println("Content service (InternalContentService) enabled for feed identity and discovery")
 	}
+
+	// Initialize consumers (same pattern as vihi-video-worker: Start() no arg, defer Stop())
+	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, contentScoreRepo, contentClient, feedRepo, feedCache)
+	eventsConsumer.Start()
+	defer eventsConsumer.Stop()
 
 	// Initialize user client for following feed (InternalUserService.GetFollowing)
 	var feedUserClient *userclient.Client
@@ -105,7 +104,7 @@ func main() {
 		log.Println("User service (InternalUserService) enabled for following feed")
 	}
 
-	// Initialize job client for feed job summary (InternalJobService.BatchGetJobsByVideoIds)
+	// Initialize job client for feed job summary (InternalJobService.BatchGetJobsByContentIds)
 	var jobClient *jobclient.Client
 	if cfg.Job.ServiceURL != "" {
 		jobClient = jobclient.NewClient(cfg.Job.ServiceURL, cfg.Job.Timeout)
@@ -116,12 +115,12 @@ func main() {
 	feedService := service.NewFeedService(
 		feedRepo,
 		locationRepo,
-		videoScoreRepo,
+		contentScoreRepo,
 		feedCache,
 		mlClient,
 		interactionClient,
 		cfg.Interaction.Enabled,
-		videoClient,
+		contentClient,
 		feedUserClient,
 		jobClient,
 		&cfg.Feed,
@@ -234,8 +233,8 @@ func main() {
 		// Initial cleanup delay
 		time.Sleep(1 * time.Minute)
 		ctx := context.Background()
-		if err := feedRepo.CleanupSeenVideos(ctx, cfg.Feed.SeenVideosRetentionDays); err != nil {
-			log.Printf("Error cleaning up seen videos: %v", err)
+		if err := feedRepo.CleanupSeenContent(ctx, cfg.Feed.SeenContentRetentionDays); err != nil {
+			log.Printf("Error cleaning up seen content: %v", err)
 		}
 		// In a real app we might run this periodically with a ticker
 	}()
