@@ -311,6 +311,7 @@ const (
 	EventTypeBookmarkCreated = "interaction.bookmark.created"
 	EventTypeBookmarkDeleted = "interaction.bookmark.deleted"
 	EventTypeViewStarted     = "interaction.view.started"
+	EventTypeViewCounted     = "interaction.view.counted"
 	EventTypeViewCompleted   = "interaction.view.completed"
 	EventTypeVideoCreated    = "video.upload.completed"
 	EventTypeVideoDeleted    = "video.deleted"

@@ -98,6 +98,7 @@ type NATSConfig struct {
 	Durable               string
 	SubjectEvents         string
 	SubjectVideoLifecycle string
+	SubjectContentEvents  string
 }
 
 // FeedMLConfig holds ML service connection settings
@@ -191,6 +192,7 @@ func Load() (*Config, error) {
 			Durable:               getEnvOrDefault("NATS_DURABLE", "feed-service-group"),
 			SubjectEvents:         getEnvOrDefault("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1"),
 			SubjectVideoLifecycle: getEnvOrDefault("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
+			SubjectContentEvents:  getEnvOrDefault("NATS_SUBJECT_CONTENT_EVENTS", "vihi.content.events.v1"),
 		},
 		FeedML: FeedMLConfig{
 			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),

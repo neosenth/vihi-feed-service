@@ -34,6 +34,11 @@ type contentScoreUpdater interface {
 	IncrementBookmarkCount(ctx context.Context, contentID uuid.UUID, delta int) error
 	UpsertContentScore(ctx context.Context, score *models.ContentScore) error
 	DeleteContentProjection(ctx context.Context, contentID uuid.UUID) error
+	ApplyEventOnce(ctx context.Context, eventID, eventType string, contentID *uuid.UUID, fn func() error) error
+}
+
+type feedProjectionStore interface {
+	DeleteContentFromFeeds(ctx context.Context, contentID string) error
 }
 
 // EventsConsumer consumes CloudEvents from JetStream using one pull subscription per subject.
@@ -43,7 +48,7 @@ type EventsConsumer struct {
 	subs             []subjectSubscription
 	contentScoreRepo contentScoreUpdater
 	contentClient    *contentclient.Client
-	feedRepo         *repository.FeedRepository
+	feedRepo         feedProjectionStore
 	feedCache        *cache.FeedCache
 	cfg              *config.NATSConfig
 	stopChan         chan struct{}
@@ -87,8 +92,11 @@ func NewEventsConsumer(
 	c.nc = nc
 	c.js = js
 
-	subjects := []string{cfg.SubjectEvents, cfg.SubjectVideoLifecycle}
+	subjects := []string{cfg.SubjectEvents, cfg.SubjectVideoLifecycle, cfg.SubjectContentEvents}
 	for _, subject := range subjects {
+		if strings.TrimSpace(subject) == "" {
+			continue
+		}
 		stream, err := streamForSubject(subject)
 		if err != nil {
 			log.Printf("Skipping subject %s: %v", subject, err)
@@ -187,19 +195,21 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, payload []byte) e
 
 	switch ce.Type {
 	case models.EventTypeLikeCreated, models.EventTypeLikeDeleted:
-		return c.handleLikeEvent(ctx, ce.Type, ce.Data)
-	case models.EventTypeViewStarted, models.EventTypeViewCompleted:
-		return c.handleViewEvent(ctx, ce.Data)
+		return c.handleLikeEvent(ctx, ce.ID, ce.Type, ce.Data)
+	case models.EventTypeViewStarted, models.EventTypeViewCompleted, models.EventTypeViewCounted:
+		return c.handleViewEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeCommentCreated, models.EventTypeCommentDeleted:
-		return c.handleCommentEvent(ctx, ce.Type, ce.Data)
+		return c.handleCommentEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeShareCreated, models.EventTypeShareDeleted:
-		return c.handleShareEvent(ctx, ce.Type, ce.Data)
+		return c.handleShareEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeBookmarkCreated, models.EventTypeBookmarkDeleted:
-		return c.handleBookmarkEvent(ctx, ce.Type, ce.Data)
+		return c.handleBookmarkEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeVideoCreated:
 		return c.handleVideoCreatedEvent(ctx, ce.Data)
 	case models.EventTypeVideoDeleted:
 		return c.handleVideoDeletedEvent(ctx, ce.Data)
+	case "content.updated", "content.published", "content.archived", "content.tombstoned", "content.hero_media_changed", "content.job_extension_updated":
+		return c.handleContentLifecycleEvent(ctx, ce.ID, ce.Type, ce.Data)
 	default:
 		// Silently ignore unknown events
 		return nil
@@ -229,6 +239,8 @@ func streamForSubject(subject string) (string, error) {
 		return "USER_CHAT_EVENTS", nil
 	case "vihi.job.events.v1", "vihi.share.events.v1":
 		return "JOB_SHARE_EVENTS", nil
+	case "vihi.content.events.v1":
+		return "CONTENT_EVENTS", nil
 	case "vihi.notification.email.commands.v1", "vihi.notification.sms.commands.v1", "vihi.notification.push.commands.v1":
 		return "NOTIFICATION_COMMANDS", nil
 	default:
@@ -238,7 +250,7 @@ func streamForSubject(subject string) (string, error) {
 
 // Individual event handlers
 
-func (c *EventsConsumer) handleLikeEvent(ctx context.Context, eventType string, data json.RawMessage) error {
+func (c *EventsConsumer) handleLikeEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
 		ContentID string `json:"content_id"`
 		IsLiked   bool   `json:"is_liked"`
@@ -257,10 +269,15 @@ func (c *EventsConsumer) handleLikeEvent(ctx context.Context, eventType string, 
 		delta = -1
 	}
 
-	return c.contentScoreRepo.IncrementLikeCount(ctx, contentID, delta)
+	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		return c.contentScoreRepo.IncrementLikeCount(ctx, contentID, delta)
+	})
 }
 
-func (c *EventsConsumer) handleViewEvent(ctx context.Context, data json.RawMessage) error {
+func (c *EventsConsumer) handleViewEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
+	if eventType != models.EventTypeViewCounted {
+		return nil
+	}
 	var event struct {
 		ContentID string `json:"content_id"`
 	}
@@ -273,10 +290,12 @@ func (c *EventsConsumer) handleViewEvent(ctx context.Context, data json.RawMessa
 		return err
 	}
 
-	return c.contentScoreRepo.IncrementViewCount(ctx, contentID)
+	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		return c.contentScoreRepo.IncrementViewCount(ctx, contentID)
+	})
 }
 
-func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType string, data json.RawMessage) error {
+func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
 		ContentID    string `json:"content_id"`
 		CommentCount *int64 `json:"comment_count,omitempty"`
@@ -291,19 +310,21 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventType strin
 		return err
 	}
 
-	if event.CommentCount != nil {
-		return c.contentScoreRepo.SetCommentCount(ctx, contentID, *event.CommentCount)
-	}
-	delta := 1
-	if event.CountDelta != nil {
-		delta = int(*event.CountDelta)
-	} else if eventType == models.EventTypeCommentDeleted {
-		delta = -1
-	}
-	return c.contentScoreRepo.IncrementCommentCount(ctx, contentID, delta)
+	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		if event.CommentCount != nil {
+			return c.contentScoreRepo.SetCommentCount(ctx, contentID, *event.CommentCount)
+		}
+		delta := 1
+		if event.CountDelta != nil {
+			delta = int(*event.CountDelta)
+		} else if eventType == models.EventTypeCommentDeleted {
+			delta = -1
+		}
+		return c.contentScoreRepo.IncrementCommentCount(ctx, contentID, delta)
+	})
 }
 
-func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventType string, data json.RawMessage) error {
+func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
 		ContentID string `json:"content_id"`
 	}
@@ -320,10 +341,12 @@ func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventType string,
 	if eventType == models.EventTypeShareDeleted {
 		delta = -1
 	}
-	return c.contentScoreRepo.IncrementShareCount(ctx, contentID, delta)
+	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		return c.contentScoreRepo.IncrementShareCount(ctx, contentID, delta)
+	})
 }
 
-func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventType string, data json.RawMessage) error {
+func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
 		ContentID string `json:"content_id"`
 	}
@@ -338,7 +361,9 @@ func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventType stri
 	if eventType == models.EventTypeBookmarkDeleted {
 		delta = -1
 	}
-	return c.contentScoreRepo.IncrementBookmarkCount(ctx, contentID, delta)
+	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		return c.contentScoreRepo.IncrementBookmarkCount(ctx, contentID, delta)
+	})
 }
 
 func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.RawMessage) error {
@@ -375,31 +400,58 @@ func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.
 }
 
 func (c *EventsConsumer) handleVideoDeletedEvent(ctx context.Context, data json.RawMessage) error {
+	return nil
+}
+
+func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
-		HeroMediaAssetID string `json:"video_id"`
+		ContentID string `json:"content_id"`
+		CreatorID string `json:"creator_id"`
+		State     string `json:"state"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
-	contentID, _, err := c.resolveContentByMediaAssetID(ctx, event.HeroMediaAssetID)
+	contentID, err := uuid.Parse(event.ContentID)
 	if err != nil {
 		return err
 	}
-	if err := c.feedRepo.DeleteContentFromFeeds(ctx, contentID.String()); err != nil {
-		return err
-	}
-	if err := c.contentScoreRepo.DeleteContentProjection(ctx, contentID); err != nil {
-		return err
-	}
-	if c.feedCache != nil {
-		if err := c.feedCache.InvalidateTrending(ctx, "", ""); err != nil {
-			log.Printf("Failed to invalidate trending cache on video delete %s: %v", contentID, err)
+	switch eventType {
+	case "content.archived", "content.tombstoned":
+		return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+			if err := c.feedRepo.DeleteContentFromFeeds(ctx, contentID.String()); err != nil {
+				return err
+			}
+			if err := c.contentScoreRepo.DeleteContentProjection(ctx, contentID); err != nil {
+				return err
+			}
+			if c.feedCache != nil {
+				if err := c.feedCache.InvalidateTrending(ctx, "", ""); err != nil {
+					log.Printf("Failed to invalidate trending cache on content remove %s: %v", contentID, err)
+				}
+				if err := c.feedCache.InvalidateAllFeedCaches(ctx); err != nil {
+					log.Printf("Failed to invalidate feed caches on content remove %s: %v", contentID, err)
+				}
+			}
+			return nil
+		})
+	case "content.published":
+		creatorID, err := uuid.Parse(event.CreatorID)
+		if err != nil {
+			return err
 		}
-		if err := c.feedCache.InvalidateAllFeedCaches(ctx); err != nil {
-			log.Printf("Failed to invalidate feed caches on video delete %s: %v", contentID, err)
-		}
+		return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+			return c.contentScoreRepo.UpsertContentScore(ctx, &models.ContentScore{
+				ContentID:      contentID,
+				CreatorID:      creatorID,
+				CreatedAt:      time.Now(),
+				QualityScore:   0.5,
+				EngagementRate: 0,
+			})
+		})
+	default:
+		return nil
 	}
-	return nil
 }
 
 func (c *EventsConsumer) resolveContentByMediaAssetID(ctx context.Context, mediaAssetID string) (uuid.UUID, uuid.UUID, error) {

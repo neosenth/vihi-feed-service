@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"github.com/google/uuid"
@@ -301,4 +302,41 @@ func (r *ContentScoreRepository) GetContentsByCreators(ctx context.Context, crea
 func (r *ContentScoreRepository) DeleteContentProjection(ctx context.Context, contentID uuid.UUID) error {
 	_, err := r.db.ExecContext(ctx, `DELETE FROM content_scores WHERE content_id = $1`, contentID)
 	return err
+}
+
+func (r *ContentScoreRepository) ApplyEventOnce(ctx context.Context, eventID, eventType string, contentID *uuid.UUID, fn func() error) error {
+	if eventID == "" {
+		return fmt.Errorf("event id is required")
+	}
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var maybeContentID interface{}
+	if contentID != nil && *contentID != uuid.Nil {
+		maybeContentID = *contentID
+	}
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO feed_consumed_events (event_id, event_type, content_id)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (event_id) DO NOTHING
+	`, eventID, eventType, maybeContentID)
+	if err != nil {
+		return err
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return tx.Commit()
+	}
+	if fn != nil {
+		if err := fn(); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

@@ -13,6 +13,8 @@ type fakeContentScoreRepo struct {
 	lastContentID     uuid.UUID
 	lastDelta         int
 	lastAbsoluteCount int64
+	eventCalls        map[string]int
+	upsertedScores    []*models.ContentScore
 }
 
 func (f *fakeContentScoreRepo) IncrementLikeCount(_ context.Context, contentID uuid.UUID, delta int) error {
@@ -50,12 +52,39 @@ func (f *fakeContentScoreRepo) IncrementBookmarkCount(_ context.Context, content
 	return nil
 }
 
-func (f *fakeContentScoreRepo) UpsertContentScore(_ context.Context, _ *models.ContentScore) error {
+func (f *fakeContentScoreRepo) UpsertContentScore(_ context.Context, score *models.ContentScore) error {
+	f.upsertedScores = append(f.upsertedScores, score)
 	return nil
 }
 
 func (f *fakeContentScoreRepo) DeleteContentProjection(_ context.Context, contentID uuid.UUID) error {
 	f.lastContentID = contentID
+	return nil
+}
+
+type fakeFeedProjectionStore struct {
+	deleted []string
+}
+
+func (f *fakeFeedProjectionStore) DeleteContentFromFeeds(_ context.Context, contentID string) error {
+	f.deleted = append(f.deleted, contentID)
+	return nil
+}
+
+func (f *fakeContentScoreRepo) ApplyEventOnce(_ context.Context, eventID, _ string, contentID *uuid.UUID, fn func() error) error {
+	if f.eventCalls == nil {
+		f.eventCalls = make(map[string]int)
+	}
+	if f.eventCalls[eventID] > 0 {
+		return nil
+	}
+	f.eventCalls[eventID]++
+	if contentID != nil {
+		f.lastContentID = *contentID
+	}
+	if fn != nil {
+		return fn()
+	}
 	return nil
 }
 
@@ -73,7 +102,7 @@ func TestHandleCommentEvent_UsesCountDeltaWhenPresent(t *testing.T) {
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	if err := c.handleCommentEvent(context.Background(), models.EventTypeCommentDeleted, payload); err != nil {
+	if err := c.handleCommentEvent(context.Background(), "evt-1", models.EventTypeCommentDeleted, payload); err != nil {
 		t.Fatalf("handleCommentEvent returned error: %v", err)
 	}
 
@@ -100,7 +129,7 @@ func TestHandleCommentEvent_UsesAuthoritativeCommentCountWhenPresent(t *testing.
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	if err := c.handleCommentEvent(context.Background(), models.EventTypeCommentDeleted, payload); err != nil {
+	if err := c.handleCommentEvent(context.Background(), "evt-2", models.EventTypeCommentDeleted, payload); err != nil {
 		t.Fatalf("handleCommentEvent returned error: %v", err)
 	}
 	if repo.lastContentID != contentID {
@@ -123,7 +152,7 @@ func TestHandleCommentEvent_UsesLegacyDeleteDeltaWhenMissing(t *testing.T) {
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	if err := c.handleCommentEvent(context.Background(), models.EventTypeCommentDeleted, payload); err != nil {
+	if err := c.handleCommentEvent(context.Background(), "evt-3", models.EventTypeCommentDeleted, payload); err != nil {
 		t.Fatalf("handleCommentEvent returned error: %v", err)
 	}
 
@@ -147,7 +176,7 @@ func TestHandleBookmarkEvent_DeleteAppliesNegativeDelta(t *testing.T) {
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	if err := c.handleBookmarkEvent(context.Background(), models.EventTypeBookmarkDeleted, payload); err != nil {
+	if err := c.handleBookmarkEvent(context.Background(), "evt-4", models.EventTypeBookmarkDeleted, payload); err != nil {
 		t.Fatalf("handleBookmarkEvent returned error: %v", err)
 	}
 
@@ -156,5 +185,102 @@ func TestHandleBookmarkEvent_DeleteAppliesNegativeDelta(t *testing.T) {
 	}
 	if repo.lastDelta != -1 {
 		t.Fatalf("expected bookmark delete delta -1, got %d", repo.lastDelta)
+	}
+}
+
+func TestHandleViewEvent_IgnoresStartedAndCompleted(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
+	payload, err := json.Marshal(map[string]any{"content_id": contentID.String()})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleViewEvent(context.Background(), "evt-start", models.EventTypeViewStarted, payload); err != nil {
+		t.Fatalf("handleViewEvent(started) returned error: %v", err)
+	}
+	if err := c.handleViewEvent(context.Background(), "evt-complete", models.EventTypeViewCompleted, payload); err != nil {
+		t.Fatalf("handleViewEvent(completed) returned error: %v", err)
+	}
+	if repo.lastContentID != uuid.Nil {
+		t.Fatalf("expected started/completed not to mutate counters, got content %s", repo.lastContentID)
+	}
+}
+
+func TestHandleViewEvent_CountsOnlyCountedEventOnce(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
+	payload, err := json.Marshal(map[string]any{"content_id": contentID.String()})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleViewEvent(context.Background(), "evt-counted", models.EventTypeViewCounted, payload); err != nil {
+		t.Fatalf("handleViewEvent(counted) returned error: %v", err)
+	}
+	if repo.lastContentID != contentID {
+		t.Fatalf("expected counted event content %s, got %s", contentID, repo.lastContentID)
+	}
+	repo.lastContentID = uuid.Nil
+	if err := c.handleViewEvent(context.Background(), "evt-counted", models.EventTypeViewCounted, payload); err != nil {
+		t.Fatalf("handleViewEvent(duplicate counted) returned error: %v", err)
+	}
+	if repo.lastContentID != uuid.Nil {
+		t.Fatalf("expected duplicate counted event to be ignored, got content %s", repo.lastContentID)
+	}
+}
+
+func TestHandleContentLifecycleEvent_PublishedUpsertsProjectionOnce(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
+	creatorID := uuid.New()
+	payload, err := json.Marshal(map[string]any{
+		"content_id": contentID.String(),
+		"creator_id": creatorID.String(),
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleContentLifecycleEvent(context.Background(), "evt-publish", "content.published", payload); err != nil {
+		t.Fatalf("handleContentLifecycleEvent returned error: %v", err)
+	}
+	if len(repo.upsertedScores) != 1 {
+		t.Fatalf("expected one upserted score, got %d", len(repo.upsertedScores))
+	}
+	if repo.upsertedScores[0].ContentID != contentID {
+		t.Fatalf("expected content %s, got %s", contentID, repo.upsertedScores[0].ContentID)
+	}
+	if err := c.handleContentLifecycleEvent(context.Background(), "evt-publish", "content.published", payload); err != nil {
+		t.Fatalf("duplicate published event returned error: %v", err)
+	}
+	if len(repo.upsertedScores) != 1 {
+		t.Fatalf("expected duplicate published event to be ignored, got %d upserts", len(repo.upsertedScores))
+	}
+}
+
+func TestHandleContentLifecycleEvent_ArchivedDeletesProjection(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	feedRepo := &fakeFeedProjectionStore{}
+	c := &EventsConsumer{contentScoreRepo: repo, feedRepo: feedRepo}
+	contentID := uuid.New()
+	payload, err := json.Marshal(map[string]any{
+		"content_id": contentID.String(),
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleContentLifecycleEvent(context.Background(), "evt-archive", "content.archived", payload); err != nil {
+		t.Fatalf("handleContentLifecycleEvent returned error: %v", err)
+	}
+	if len(feedRepo.deleted) != 1 || feedRepo.deleted[0] != contentID.String() {
+		t.Fatalf("expected feed deletion for %s, got %#v", contentID, feedRepo.deleted)
+	}
+	if repo.lastContentID != contentID {
+		t.Fatalf("expected projection delete for %s, got %s", contentID, repo.lastContentID)
 	}
 }
