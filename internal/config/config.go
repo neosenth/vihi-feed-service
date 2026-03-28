@@ -152,7 +152,7 @@ func Load() (*Config, error) {
 		Service: ServiceConfig{
 			Name:              getEnvOrDefault("SERVICE_NAME", "vihi-feed-service"),
 			Host:              getEnvOrDefault("SERVICE_HOST", "0.0.0.0"),
-			Port:              getEnvAsIntOrDefault("SERVICE_PORT", 8080),
+			Port:              getEnvAsIntOrDefault("SERVICE_PORT", 8007),
 			Environment:       getEnvOrDefault("ENVIRONMENT", "development"),
 			LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
 			EnableReflection:  getEnvAsBoolOrDefault("ENABLE_REFLECTION", false),
@@ -228,11 +228,11 @@ func Load() (*Config, error) {
 			ProjectionFallbackQueueMax:  getEnvAsIntOrDefault("FEED_PROJECTION_FALLBACK_QUEUE_MAX", 5000),
 		},
 		Interaction: InteractionConfig{
-			ServiceURL: getEnvOrDefault("INTERACTION_SERVICE_URL", "http://localhost:8083"),
+			ServiceURL: getEnvOrDefault("INTERACTION_SERVICE_URL", "http://localhost:8003"),
 			Enabled:    getEnvAsBoolOrDefault("INTERACTION_SERVICE_ENABLED", true),
 		},
 		Content: ContentServiceConfig{
-			ServiceURL: getEnvOrDefault("CONTENT_SERVICE_URL", "http://localhost:8013"),
+			ServiceURL: getEnvOrDefault("CONTENT_SERVICE_URL", "http://localhost:8016"),
 			Timeout:    getEnvAsDurationOrDefault("CONTENT_SERVICE_TIMEOUT", 10*time.Second),
 		},
 		User: UserServiceConfig{
