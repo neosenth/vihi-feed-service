@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -292,20 +293,32 @@ func (c *Config) Validate() error {
 	if c.NATS.Durable == "" {
 		return fmt.Errorf("NATS_DURABLE is required")
 	}
+	if err := validateRequiredSetting("NATS_SUBJECT_EVENTS", c.NATS.SubjectEvents); err != nil {
+		return err
+	}
+	if err := validateRequiredSetting("NATS_SUBJECT_VIDEO_LIFECYCLE", c.NATS.SubjectVideoLifecycle); err != nil {
+		return err
+	}
+	if err := validateRequiredSetting("NATS_SUBJECT_CONTENT_EVENTS", c.NATS.SubjectContentEvents); err != nil {
+		return err
+	}
+	if err := validateRequiredSetting("NATS_DURABLE", c.NATS.Durable); err != nil {
+		return err
+	}
 	if c.Feed.ProjectionFallbackQueueMax < 100 {
 		return fmt.Errorf("FEED_PROJECTION_FALLBACK_QUEUE_MAX must be >= 100")
 	}
-	if err := mustBeValidURL("CONTENT_SERVICE_URL", c.Content.ServiceURL); err != nil {
+	if err := validateUpstreamServiceURL("CONTENT_SERVICE_URL", c.Content.ServiceURL); err != nil {
 		return err
 	}
-	if err := mustBeValidURL("USER_SERVICE_URL", c.User.ServiceURL); err != nil {
+	if err := validateUpstreamServiceURL("USER_SERVICE_URL", c.User.ServiceURL); err != nil {
 		return err
 	}
-	if err := mustBeValidURL("GIG_SERVICE_URL", c.Gig.ServiceURL); err != nil {
+	if err := validateUpstreamServiceURL("GIG_SERVICE_URL", c.Gig.ServiceURL); err != nil {
 		return err
 	}
 	if c.Interaction.Enabled {
-		if err := mustBeValidURL("INTERACTION_SERVICE_URL", c.Interaction.ServiceURL); err != nil {
+		if err := validateUpstreamServiceURL("INTERACTION_SERVICE_URL", c.Interaction.ServiceURL); err != nil {
 			return err
 		}
 	}
@@ -398,4 +411,42 @@ func mustBeValidURL(name, raw string) error {
 		return fmt.Errorf("%s must be a valid http/https URL", name)
 	}
 	return nil
+}
+
+func validateRequiredSetting(envKey, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s is required", envKey)
+	}
+	if _, inCluster := os.LookupEnv("KUBERNETES_SERVICE_HOST"); inCluster {
+		if explicit, set := os.LookupEnv(envKey); !set || strings.TrimSpace(explicit) == "" {
+			return fmt.Errorf("%s must be explicitly set when running in Kubernetes", envKey)
+		}
+	}
+	return nil
+}
+
+func validateUpstreamServiceURL(envKey, raw string) error {
+	if err := validateRequiredSetting(envKey, raw); err != nil {
+		return err
+	}
+	if err := mustBeValidURL(envKey, raw); err != nil {
+		return err
+	}
+	parsed, _ := url.Parse(strings.TrimSpace(raw))
+	if _, inCluster := os.LookupEnv("KUBERNETES_SERVICE_HOST"); inCluster && parsed != nil && isLoopbackHost(parsed.Hostname()) {
+		return fmt.Errorf("%s cannot use a loopback host when running in Kubernetes", envKey)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return false
+	}
+	if strings.EqualFold(trimmed, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
 }

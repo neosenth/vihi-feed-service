@@ -14,8 +14,8 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/gigclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
@@ -42,6 +42,19 @@ type FeedService struct {
 	config             *config.FeedSettings
 	backfillMu         sync.Mutex
 	fallbackContentIDs map[uuid.UUID]struct{}
+}
+
+type ProjectionReconcileFilter struct {
+	ContentIDs    []uuid.UUID
+	Limit         int
+	IncludeRecent bool
+	DrainFallback bool
+}
+
+type ProjectionReconcileResult struct {
+	Selected int
+	Updated  int
+	Failed   int
 }
 
 type blockStatusResolver interface {
@@ -997,7 +1010,7 @@ func contentGigToSummary(gig *contentv1.GigExtensionSummary) *models.GigSummary 
 		AcceptedPrice:  gig.GetAcceptedPrice(),
 		Currency:       gig.GetCurrency(),
 		GigStatus:      gig.GetGigStatus(),
-		QuoteCount:       gig.GetQuoteCount(),
+		QuoteCount:     gig.GetQuoteCount(),
 		LocationName:   gig.GetLocationName(),
 		Urgency:        gig.GetUrgency(),
 	}
@@ -1215,7 +1228,7 @@ func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
 		EstimatedPrice: gig.EstimatedPrice,
 		AcceptedPrice:  gig.AcceptedPrice,
 		Currency:       gig.Currency,
-		QuoteCount:       gig.TotalQuoteCount,
+		QuoteCount:     gig.TotalQuoteCount,
 		LocationName:   gig.LocationName,
 		Deadline:       gig.Deadline,
 	}
@@ -1423,6 +1436,105 @@ func (s *FeedService) dequeueFallbackContentIDs(max int) []uuid.UUID {
 	return out
 }
 
+func (s *FeedService) projectionBackfillBatchSize(limit int) int {
+	if limit > 0 {
+		return limit
+	}
+	if s != nil && s.config != nil && s.config.ProjectionBackfillBatchSize > 0 {
+		return s.config.ProjectionBackfillBatchSize
+	}
+	return 200
+}
+
+func mergeProjectionContentIDs(limit int, groups ...[]uuid.UUID) []uuid.UUID {
+	if limit <= 0 {
+		limit = 200
+	}
+	out := make([]uuid.UUID, 0, limit)
+	seen := make(map[uuid.UUID]struct{}, limit)
+	for _, group := range groups {
+		for _, id := range group {
+			if id == uuid.Nil {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func (s *FeedService) selectProjectionContentIDs(ctx context.Context, filter ProjectionReconcileFilter) ([]uuid.UUID, error) {
+	limit := s.projectionBackfillBatchSize(filter.Limit)
+	groups := make([][]uuid.UUID, 0, 3)
+	if len(filter.ContentIDs) > 0 {
+		groups = append(groups, filter.ContentIDs)
+	}
+	if filter.DrainFallback {
+		groups = append(groups, s.dequeueFallbackContentIDs(limit))
+	}
+	if filter.IncludeRecent {
+		remaining := limit
+		if merged := mergeProjectionContentIDs(limit, groups...); len(merged) > 0 {
+			remaining = limit - len(merged)
+		}
+		if remaining > 0 {
+			recent, err := s.contentScoreRepo.ListRecentContentIDs(ctx, remaining)
+			if err != nil {
+				return nil, err
+			}
+			groups = append(groups, recent)
+		}
+	}
+	return mergeProjectionContentIDs(limit, groups...), nil
+}
+
+func (s *FeedService) ReconcileProjectionBatch(ctx context.Context, filter ProjectionReconcileFilter) (ProjectionReconcileResult, error) {
+	var result ProjectionReconcileResult
+	if s.contentScoreRepo == nil {
+		return result, fmt.Errorf("content score repository is required")
+	}
+	if s.interactionClient == nil {
+		return result, errutil.ErrUnavailable
+	}
+	ids, err := s.selectProjectionContentIDs(ctx, filter)
+	if err != nil {
+		return result, err
+	}
+	result.Selected = len(ids)
+	for _, id := range ids {
+		stats, err := s.interactionClient.GetContentEngagementStats(ctx, id.String())
+		if err != nil || stats == nil {
+			result.Failed++
+			if err != nil {
+				log.Printf("Feed: projection reconcile fetch failed for %s: %v", id, err)
+			}
+			continue
+		}
+		if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
+			ctx,
+			id,
+			stats.ViewCount,
+			stats.LikeCount,
+			stats.CommentCount,
+			stats.ShareCount,
+			stats.BookmarkCount,
+		); upsertErr != nil {
+			result.Failed++
+			log.Printf("Feed: projection reconcile upsert failed for %s: %v", id, upsertErr)
+			continue
+		}
+		result.Updated++
+	}
+	return result, nil
+}
+
 // RunProjectionBackfill periodically reconciles projection counters with interaction source-of-truth.
 func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.Duration, batchSize int) {
 	if interval <= 0 {
@@ -1435,41 +1547,24 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 	defer ticker.Stop()
 
 	reconcileOnce := func() {
-		if s.interactionClient == nil {
+		result, err := s.ReconcileProjectionBatch(ctx, ProjectionReconcileFilter{
+			Limit:         batchSize,
+			IncludeRecent: true,
+			DrainFallback: true,
+		})
+		if err != nil {
+			if err != errutil.ErrUnavailable {
+				log.Printf("Feed: projection reconcile failed: %v", err)
+			}
 			return
 		}
-		ids := s.dequeueFallbackContentIDs(batchSize)
-		if len(ids) < batchSize {
-			remaining := batchSize - len(ids)
-			recent, err := s.contentScoreRepo.ListRecentContentIDs(ctx, remaining)
-			if err == nil {
-				seen := make(map[uuid.UUID]bool, len(ids))
-				for _, id := range ids {
-					seen[id] = true
-				}
-				for _, id := range recent {
-					if !seen[id] {
-						ids = append(ids, id)
-					}
-				}
-			}
-		}
-		for _, id := range ids {
-			stats, err := s.interactionClient.GetContentEngagementStats(ctx, id.String())
-			if err != nil || stats == nil {
-				continue
-			}
-			if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
-				ctx,
-				id,
-				stats.ViewCount,
-				stats.LikeCount,
-				stats.CommentCount,
-				stats.ShareCount,
-				stats.BookmarkCount,
-			); upsertErr != nil {
-				log.Printf("Feed: projection reconcile upsert failed for %s: %v", id, upsertErr)
-			}
+		if result.Selected > 0 {
+			log.Printf(
+				"Feed: projection reconcile batch selected=%d updated=%d failed=%d",
+				result.Selected,
+				result.Updated,
+				result.Failed,
+			)
 		}
 	}
 
