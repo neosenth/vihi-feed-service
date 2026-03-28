@@ -20,7 +20,7 @@ type Config struct {
 	Interaction InteractionConfig
 	Content     ContentServiceConfig
 	User        UserServiceConfig
-	Job         JobServiceConfig
+	Gig         GigServiceConfig
 }
 
 // UserServiceConfig holds InternalUserService connection (for GetFollowing - following feed).
@@ -42,8 +42,8 @@ type ContentServiceConfig struct {
 	Timeout    time.Duration
 }
 
-// JobServiceConfig holds InternalJobService connection (for BatchGetJobsByVideoIds / job summary in feed).
-type JobServiceConfig struct {
+// GigServiceConfig holds InternalGigService connection (for BatchGetGigsByVideoIds / gig summary in feed).
+type GigServiceConfig struct {
 	ServiceURL string
 	Timeout    time.Duration
 }
@@ -239,9 +239,9 @@ func Load() (*Config, error) {
 			ServiceURL: getEnvOrDefault("USER_SERVICE_URL", "http://localhost:8001"),
 			Timeout:    getEnvAsDurationOrDefault("USER_SERVICE_TIMEOUT", 10*time.Second),
 		},
-		Job: JobServiceConfig{
-			ServiceURL: getEnvOrDefault("JOB_SERVICE_URL", "http://localhost:8011"),
-			Timeout:    getEnvAsDurationOrDefault("JOB_SERVICE_TIMEOUT", 10*time.Second),
+		Gig: GigServiceConfig{
+			ServiceURL: getEnvOrDefault("GIG_SERVICE_URL", "http://localhost:8011"),
+			Timeout:    getEnvAsDurationOrDefault("GIG_SERVICE_TIMEOUT", 10*time.Second),
 		},
 	}
 
@@ -301,7 +301,7 @@ func (c *Config) Validate() error {
 	if err := mustBeValidURL("USER_SERVICE_URL", c.User.ServiceURL); err != nil {
 		return err
 	}
-	if err := mustBeValidURL("JOB_SERVICE_URL", c.Job.ServiceURL); err != nil {
+	if err := mustBeValidURL("GIG_SERVICE_URL", c.Gig.ServiceURL); err != nil {
 		return err
 	}
 	if c.Interaction.Enabled {

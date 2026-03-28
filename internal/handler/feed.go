@@ -209,8 +209,8 @@ func (h *FeedHandler) GetBookmarkFeed(ctx context.Context, req *connect.Request[
 	}), nil
 }
 
-// GetJobPostedFeed returns videos for jobs posted by creator_id (Jobs Posted tab).
-func (h *FeedHandler) GetJobPostedFeed(ctx context.Context, req *connect.Request[feedv1.GetJobPostedFeedRequest]) (*connect.Response[feedv1.GetJobPostedFeedResponse], error) {
+// GetGigPostedFeed returns videos for gigs posted by creator_id (Gigs Posted tab).
+func (h *FeedHandler) GetGigPostedFeed(ctx context.Context, req *connect.Request[feedv1.GetGigPostedFeedRequest]) (*connect.Response[feedv1.GetGigPostedFeedResponse], error) {
 	requestingUserID := middleware.MustGetUserID(ctx)
 	if requestingUserID == uuid.Nil {
 		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
@@ -224,18 +224,18 @@ func (h *FeedHandler) GetJobPostedFeed(ctx context.Context, req *connect.Request
 	if req.Msg.StatusFilter != nil {
 		statusFilter = *req.Msg.StatusFilter
 	}
-	videos, total, err := h.feedService.GetJobPostedFeed(ctx, creatorID, requestingUserID, page, pageSize, statusFilter)
+	videos, total, err := h.feedService.GetGigPostedFeed(ctx, creatorID, requestingUserID, page, pageSize, statusFilter)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
-	return connect.NewResponse(&feedv1.GetJobPostedFeedResponse{
+	return connect.NewResponse(&feedv1.GetGigPostedFeedResponse{
 		Items:      feedItemsToProto(videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
 }
 
-// GetJobDoneFeed returns videos for jobs completed by user_id as worker (Jobs Done tab).
-func (h *FeedHandler) GetJobDoneFeed(ctx context.Context, req *connect.Request[feedv1.GetJobDoneFeedRequest]) (*connect.Response[feedv1.GetJobDoneFeedResponse], error) {
+// GetGigDoneFeed returns videos for gigs completed by user_id as worker (Gigs Done tab).
+func (h *FeedHandler) GetGigDoneFeed(ctx context.Context, req *connect.Request[feedv1.GetGigDoneFeedRequest]) (*connect.Response[feedv1.GetGigDoneFeedResponse], error) {
 	requestingUserID := middleware.MustGetUserID(ctx)
 	if requestingUserID == uuid.Nil {
 		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
@@ -249,11 +249,11 @@ func (h *FeedHandler) GetJobDoneFeed(ctx context.Context, req *connect.Request[f
 	if req.Msg.StatusFilter != nil {
 		statusFilter = *req.Msg.StatusFilter
 	}
-	videos, total, err := h.feedService.GetJobDoneFeed(ctx, userID, requestingUserID, page, pageSize, statusFilter)
+	videos, total, err := h.feedService.GetGigDoneFeed(ctx, userID, requestingUserID, page, pageSize, statusFilter)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
-	return connect.NewResponse(&feedv1.GetJobDoneFeedResponse{
+	return connect.NewResponse(&feedv1.GetGigDoneFeedResponse{
 		Items:      feedItemsToProto(videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
@@ -583,33 +583,33 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 		if v.HeroMediaStatus != "" {
 			result[i].HeroMediaStatus = &v.HeroMediaStatus
 		}
-		if v.JobSummary != nil {
-			result[i].Job = jobSummaryToProto(v.JobSummary)
+		if v.GigSummary != nil {
+			result[i].Gig = gigSummaryToProto(v.GigSummary)
 		}
 	}
 	return result
 }
 
-func jobSummaryToProto(j *models.JobSummary) *feedv1.JobSummary {
+func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 	if j == nil {
 		return nil
 	}
-	return &feedv1.JobSummary{
-		JobId:          j.JobID,
+	return &feedv1.GigSummary{
+		GigId:          j.GigID,
 		Title:          j.Title,
 		Tags:           j.Tags,
 		EstimatedPrice: j.EstimatedPrice,
 		AcceptedPrice:  j.AcceptedPrice,
 		Currency:       j.Currency,
-		JobStatus:      j.JobStatus,
-		BidCount:       j.BidCount,
-		JobType:        j.JobType,
+		GigStatus:      j.GigStatus,
+		QuoteCount:       j.QuoteCount,
+		GigType:        j.GigType,
 		LocationName:   j.LocationName,
 		Deadline:       j.Deadline,
 		Urgency:        j.Urgency,
-		HasBid:         j.HasBid,
-		MyBidId:        j.MyBidID,
-		CanBid:         j.CanBid,
+		HasQuote:         j.HasQuote,
+		MyQuoteId:        j.MyQuoteID,
+		CanQuote:         j.CanQuote,
 	}
 }
 

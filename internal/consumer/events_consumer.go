@@ -208,7 +208,7 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, payload []byte) e
 		return c.handleVideoCreatedEvent(ctx, ce.Data)
 	case models.EventTypeVideoDeleted:
 		return c.handleVideoDeletedEvent(ctx, ce.Data)
-	case "content.updated", "content.published", "content.archived", "content.tombstoned", "content.hero_media_changed", "content.job_extension_updated":
+	case "content.updated", "content.published", "content.archived", "content.tombstoned", "content.hero_media_changed", "content.gig_extension_updated":
 		return c.handleContentLifecycleEvent(ctx, ce.ID, ce.Type, ce.Data)
 	default:
 		// Silently ignore unknown events
@@ -222,8 +222,8 @@ func deriveDurableName(base, subject string) string {
 		return base + "-user"
 	case "vihi.chat.events.v1":
 		return base + "-chat"
-	case "vihi.job.events.v1":
-		return base + "-job"
+	case "vihi.gig.events.v1":
+		return base + "-gig"
 	default:
 		return base
 	}
@@ -237,8 +237,8 @@ func streamForSubject(subject string) (string, error) {
 		return "VIDEO_EVENTS", nil
 	case "vihi.user.events.v1", "vihi.chat.events.v1":
 		return "USER_CHAT_EVENTS", nil
-	case "vihi.job.events.v1", "vihi.share.events.v1":
-		return "JOB_SHARE_EVENTS", nil
+	case "vihi.gig.events.v1", "vihi.share.events.v1":
+		return "GIG_SHARE_EVENTS", nil
 	case "vihi.content.events.v1":
 		return "CONTENT_EVENTS", nil
 	case "vihi.notification.email.commands.v1", "vihi.notification.sms.commands.v1", "vihi.notification.push.commands.v1":

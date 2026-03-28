@@ -19,7 +19,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/jobclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/gigclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
@@ -43,9 +43,9 @@ func main() {
 	}
 
 	log.Printf("Environment: %s", cfg.Service.Environment)
-	if strings.Contains(cfg.Job.ServiceURL, "localhost") ||
-		strings.Contains(cfg.Job.ServiceURL, "127.0.0.1") {
-		log.Printf("WARNING: JOB_SERVICE_URL points to loopback (%s); job enrichment may fail in containerized deploys", cfg.Job.ServiceURL)
+	if strings.Contains(cfg.Gig.ServiceURL, "localhost") ||
+		strings.Contains(cfg.Gig.ServiceURL, "127.0.0.1") {
+		log.Printf("WARNING: GIG_SERVICE_URL points to loopback (%s); gig enrichment may fail in containerized deploys", cfg.Gig.ServiceURL)
 	}
 
 	// Connect to PostgreSQL
@@ -104,11 +104,11 @@ func main() {
 		log.Println("User service (InternalUserService) enabled for following feed")
 	}
 
-	// Initialize job client for feed job summary (InternalJobService.BatchGetJobsByContentIds)
-	var jobClient *jobclient.Client
-	if cfg.Job.ServiceURL != "" {
-		jobClient = jobclient.NewClient(cfg.Job.ServiceURL, cfg.Job.Timeout)
-		log.Println("Job service (InternalJobService) enabled for feed job enrichment")
+	// Initialize gig client for feed gig summary (InternalGigService.BatchGetGigsByContentIds)
+	var gigClient *gigclient.Client
+	if cfg.Gig.ServiceURL != "" {
+		gigClient = gigclient.NewClient(cfg.Gig.ServiceURL, cfg.Gig.Timeout)
+		log.Println("Gig service (InternalGigService) enabled for feed gig enrichment")
 	}
 
 	// Initialize service
@@ -122,7 +122,7 @@ func main() {
 		cfg.Interaction.Enabled,
 		contentClient,
 		feedUserClient,
-		jobClient,
+		gigClient,
 		&cfg.Feed,
 	)
 	if cfg.Feed.ProjectionBackfillEnabled {

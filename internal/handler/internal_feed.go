@@ -70,6 +70,6 @@ func (h *InternalFeedServiceHandler) GetSharePreview(ctx context.Context, req *c
 		LikeCount:        out.LikeCount,
 		CommentCount:     out.CommentCount,
 		ShareCount:       out.ShareCount,
-		Job:              jobSummaryToProto(out.Job),
+		Gig:              gigSummaryToProto(out.Gig),
 	}), nil
 }

@@ -15,7 +15,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/jobclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/gigclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
@@ -23,7 +23,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
-	jobv1 "git.xsenth.com/neosenth/vihi-gen-go/job/v1"
+	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	"github.com/google/uuid"
 )
 
@@ -38,7 +38,7 @@ type FeedService struct {
 	interactionEnabled bool
 	contentClient      *contentclient.Client
 	userClient         blockStatusResolver
-	jobClient          *jobclient.Client
+	gigClient          *gigclient.Client
 	config             *config.FeedSettings
 	backfillMu         sync.Mutex
 	fallbackContentIDs map[uuid.UUID]struct{}
@@ -75,7 +75,7 @@ func NewFeedService(
 	interactionEnabled bool,
 	contentClient *contentclient.Client,
 	userClient *userclient.Client,
-	jobClient *jobclient.Client,
+	gigClient *gigclient.Client,
 	cfg *config.FeedSettings,
 ) *FeedService {
 	return &FeedService{
@@ -88,7 +88,7 @@ func NewFeedService(
 		interactionEnabled: interactionEnabled,
 		contentClient:      contentClient,
 		userClient:         userClient,
-		jobClient:          jobClient,
+		gigClient:          gigClient,
 		config:             cfg,
 		fallbackContentIDs: make(map[uuid.UUID]struct{}),
 	}
@@ -615,20 +615,20 @@ func (s *FeedService) GetBookmarkFeed(ctx context.Context, userID uuid.UUID, pag
 	return out, total, nil
 }
 
-// GetJobPostedFeed returns FeedContents for jobs posted by creatorID (Jobs Posted tab).
-func (s *FeedService) GetJobPostedFeed(ctx context.Context, creatorID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
-	if s.jobClient == nil {
+// GetGigPostedFeed returns FeedContents for gigs posted by creatorID (Gigs Posted tab).
+func (s *FeedService) GetGigPostedFeed(ctx context.Context, creatorID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
+	if s.gigClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
-	jobs, total, err := s.jobClient.ListMyPostedJobs(ctx, creatorID, statusFilter, page, pageSize)
+	gigs, total, err := s.gigClient.ListMyPostedGigs(ctx, creatorID, statusFilter, page, pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(jobs) == 0 {
+	if len(gigs) == 0 {
 		return nil, total, nil
 	}
-	contentIDs := make([]string, 0, len(jobs))
-	for _, j := range jobs {
+	contentIDs := make([]string, 0, len(gigs))
+	for _, j := range gigs {
 		if j == nil || j.ContentId == "" {
 			continue
 		}
@@ -645,34 +645,34 @@ func (s *FeedService) GetJobPostedFeed(ctx context.Context, creatorID, requestin
 	return out, total, nil
 }
 
-// GetJobDoneFeed returns FeedContents for jobs completed by userID as worker (Jobs Done tab).
-func (s *FeedService) GetJobDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
-	if s.jobClient == nil {
+// GetGigDoneFeed returns FeedContents for gigs completed by userID as worker (Gigs Done tab).
+func (s *FeedService) GetGigDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
+	if s.gigClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
-	orders, total, err := s.jobClient.ListMyOrders(ctx, userID, statusFilter, page, pageSize)
+	orders, total, err := s.gigClient.ListMyOrders(ctx, userID, statusFilter, page, pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
 	if len(orders) == 0 {
 		return nil, total, nil
 	}
-	jobIDs := make([]string, 0, len(orders))
+	gigIDs := make([]string, 0, len(orders))
 	for _, o := range orders {
-		if o != nil && o.JobId != "" {
-			jobIDs = append(jobIDs, o.JobId)
+		if o != nil && o.GigId != "" {
+			gigIDs = append(gigIDs, o.GigId)
 		}
 	}
-	if len(jobIDs) == 0 {
+	if len(gigIDs) == 0 {
 		return nil, total, nil
 	}
-	jobsMap, err := s.jobClient.BatchGetJobsByJobIds(ctx, jobIDs)
+	gigsMap, err := s.gigClient.BatchGetGigsByGigIds(ctx, gigIDs)
 	if err != nil {
 		return nil, 0, err
 	}
-	contentIDs := make([]string, 0, len(jobIDs))
-	for _, jobID := range jobIDs {
-		j := jobsMap[jobID]
+	contentIDs := make([]string, 0, len(gigIDs))
+	for _, gigID := range gigIDs {
+		j := gigsMap[gigID]
 		if j == nil || j.ContentId == "" {
 			continue
 		}
@@ -981,32 +981,32 @@ func (s *FeedService) applyContentProjection(video *models.FeedContent, content 
 			PlaceName: location.GetPlaceName(),
 		}
 	}
-	if content.GetJob() != nil {
-		video.JobSummary = contentJobToSummary(content.GetJob())
+	if content.GetGig() != nil {
+		video.GigSummary = contentGigToSummary(content.GetGig())
 	}
 }
 
-func contentJobToSummary(job *contentv1.JobExtensionSummary) *models.JobSummary {
-	if job == nil {
+func contentGigToSummary(gig *contentv1.GigExtensionSummary) *models.GigSummary {
+	if gig == nil {
 		return nil
 	}
-	return &models.JobSummary{
-		JobID:          job.GetJobId(),
-		Title:          job.GetTitle(),
-		EstimatedPrice: job.GetEstimatedPrice(),
-		AcceptedPrice:  job.GetAcceptedPrice(),
-		Currency:       job.GetCurrency(),
-		JobStatus:      job.GetJobStatus(),
-		BidCount:       job.GetBidCount(),
-		LocationName:   job.GetLocationName(),
-		Urgency:        job.GetUrgency(),
+	return &models.GigSummary{
+		GigID:          gig.GetGigId(),
+		Title:          gig.GetTitle(),
+		EstimatedPrice: gig.GetEstimatedPrice(),
+		AcceptedPrice:  gig.GetAcceptedPrice(),
+		Currency:       gig.GetCurrency(),
+		GigStatus:      gig.GetGigStatus(),
+		QuoteCount:       gig.GetQuoteCount(),
+		LocationName:   gig.GetLocationName(),
+		Urgency:        gig.GetUrgency(),
 	}
 }
 
 func contentTypeFromContentProto(v contentv1.ContentType) string {
 	switch v {
-	case contentv1.ContentType_CONTENT_TYPE_JOB_POST:
-		return "job_post"
+	case contentv1.ContentType_CONTENT_TYPE_GIG_POST:
+		return "gig_post"
 	default:
 		return "video_post"
 	}
@@ -1042,7 +1042,7 @@ func contentVisibilityStringFromProto(visibility contentv1.ContentVisibility) st
 	}
 }
 
-// enrichFeedContents runs interaction state, creator, video summary, and job summary enrichment on the slice in place.
+// enrichFeedContents runs interaction state, creator, video summary, and gig summary enrichment on the slice in place.
 func (s *FeedService) enrichFeedContents(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
 	canonical := s.canonicalizeFeedContents(ctx, videos)
 	if len(canonical) == len(videos) {
@@ -1051,7 +1051,7 @@ func (s *FeedService) enrichFeedContents(ctx context.Context, userID uuid.UUID, 
 	s.enrichWithEngagementScores(ctx, videos)
 	s.enrichWithInteractionState(ctx, userID, videos)
 	s.enrichWithCreator(ctx, videos)
-	s.enrichWithJobSummary(ctx, userID, videos)
+	s.enrichWithGigSummary(ctx, userID, videos)
 }
 
 func (s *FeedService) enrichWithEngagementScores(ctx context.Context, videos []models.FeedContent) {
@@ -1155,10 +1155,10 @@ func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.Fee
 	}
 }
 
-// enrichWithJobSummary attaches job summary data for content items that have an
-// associated job.
-func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
-	if s.jobClient == nil || len(videos) == 0 {
+// enrichWithGigSummary attaches gig summary data for content items that have an
+// associated gig.
+func (s *FeedService) enrichWithGigSummary(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
+	if s.gigClient == nil || len(videos) == 0 {
 		return
 	}
 	contentIDs := make([]string, 0, len(videos))
@@ -1167,66 +1167,66 @@ func (s *FeedService) enrichWithJobSummary(ctx context.Context, userID uuid.UUID
 			contentIDs = append(contentIDs, videos[i].ContentID)
 		}
 	}
-	jobs := s.fetchJobsByContentIDs(ctx, contentIDs)
-	if len(jobs) == 0 {
+	gigs := s.fetchGigsByContentIDs(ctx, contentIDs)
+	if len(gigs) == 0 {
 		return
 	}
-	jobIDs := make([]string, 0, len(jobs))
-	for _, job := range jobs {
-		if job != nil && job.Id != "" {
-			jobIDs = append(jobIDs, job.Id)
+	gigIDs := make([]string, 0, len(gigs))
+	for _, gig := range gigs {
+		if gig != nil && gig.Id != "" {
+			gigIDs = append(gigIDs, gig.Id)
 		}
 	}
-	bidStates := map[string]*jobv1.BidStateByJob{}
-	if userID != uuid.Nil && len(jobIDs) > 0 {
-		states, err := s.jobClient.BatchGetBidStatesByBidder(ctx, jobIDs, userID.String())
+	quoteStates := map[string]*gigv1.QuoteStateByGig{}
+	if userID != uuid.Nil && len(gigIDs) > 0 {
+		states, err := s.gigClient.BatchGetQuoteStatesByQuoter(ctx, gigIDs, userID.String())
 		if err != nil {
-			log.Printf("Feed: failed to get bid states: %v", err)
+			log.Printf("Feed: failed to get quote states: %v", err)
 		} else {
-			bidStates = states
+			quoteStates = states
 		}
 	}
 	for i := range videos {
-		if job := jobs[videos[i].ContentID]; job != nil {
-			videos[i].ContentType = "job_post"
-			summary := jobProtoToSummary(job)
+		if gig := gigs[videos[i].ContentID]; gig != nil {
+			videos[i].ContentType = "gig_post"
+			summary := gigProtoToSummary(gig)
 			if summary != nil {
-				if state := bidStates[job.Id]; state != nil {
-					summary.HasBid = state.HasBid
-					summary.MyBidID = state.BidId
+				if state := quoteStates[gig.Id]; state != nil {
+					summary.HasQuote = state.HasQuote
+					summary.MyQuoteID = state.QuoteId
 				}
-				isOpen := job.Status == jobv1.JobStatus_JOB_STATUS_OPEN
-				summary.CanBid = isOpen && !summary.HasBid
+				isOpen := gig.Status == gigv1.GigStatus_GIG_STATUS_OPEN
+				summary.CanQuote = isOpen && !summary.HasQuote
 			}
-			videos[i].JobSummary = summary
+			videos[i].GigSummary = summary
 		}
 	}
 }
 
-// jobProtoToSummary converts a job proto to feed model JobSummary.
-func jobProtoToSummary(job *jobv1.Job) *models.JobSummary {
-	if job == nil {
+// gigProtoToSummary converts a gig proto to feed model GigSummary.
+func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
+	if gig == nil {
 		return nil
 	}
-	s := &models.JobSummary{
-		JobID:          job.Id,
-		Title:          job.Title,
-		Tags:           job.Tags,
-		EstimatedPrice: job.EstimatedPrice,
-		AcceptedPrice:  job.AcceptedPrice,
-		Currency:       job.Currency,
-		BidCount:       job.TotalBidCount,
-		LocationName:   job.LocationName,
-		Deadline:       job.Deadline,
+	s := &models.GigSummary{
+		GigID:          gig.Id,
+		Title:          gig.Title,
+		Tags:           gig.Tags,
+		EstimatedPrice: gig.EstimatedPrice,
+		AcceptedPrice:  gig.AcceptedPrice,
+		Currency:       gig.Currency,
+		QuoteCount:       gig.TotalQuoteCount,
+		LocationName:   gig.LocationName,
+		Deadline:       gig.Deadline,
 	}
-	if job.Status != jobv1.JobStatus_JOB_STATUS_UNSPECIFIED {
-		s.JobStatus = job.Status.String()
+	if gig.Status != gigv1.GigStatus_GIG_STATUS_UNSPECIFIED {
+		s.GigStatus = gig.Status.String()
 	}
-	if job.JobType != jobv1.JobType_JOB_TYPE_UNSPECIFIED {
-		s.JobType = job.JobType.String()
+	if gig.GigType != gigv1.GigType_GIG_TYPE_UNSPECIFIED {
+		s.GigType = gig.GigType.String()
 	}
-	if job.Urgency != jobv1.JobUrgency_JOB_URGENCY_UNSPECIFIED {
-		s.Urgency = job.Urgency.String()
+	if gig.Urgency != gigv1.GigUrgency_GIG_URGENCY_UNSPECIFIED {
+		s.Urgency = gig.Urgency.String()
 	}
 	return s
 }
@@ -1241,7 +1241,7 @@ type SharePreviewOutput struct {
 	LikeCount        int64
 	CommentCount     int64
 	ShareCount       int64
-	Job              *models.JobSummary
+	Gig              *models.GigSummary
 }
 
 // batchGetFeedContentsByContentIDs builds FeedContent payloads for multiple content IDs using batched RPCs.
@@ -1286,13 +1286,13 @@ func (s *FeedService) batchGetFeedContentsByContentIDs(ctx context.Context, cont
 	}
 	s.enrichWithEngagementScores(ctx, out)
 	s.enrichWithCreator(ctx, out)
-	s.enrichWithJobSummary(ctx, userID, out)
+	s.enrichWithGigSummary(ctx, userID, out)
 	s.enrichWithInteractionState(ctx, userID, out)
 	return out, nil
 }
 
 // GetFeedContentByContentID builds a canonical FeedContent payload for a single content_id.
-// It relies on content-service as the source of truth and enriches counts/creator/job.
+// It relies on content-service as the source of truth and enriches counts/creator/gig.
 func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID string, requestingUserID *uuid.UUID) (*models.FeedContent, error) {
 	if s.contentClient == nil {
 		return nil, errutil.ErrUnavailable
@@ -1371,10 +1371,10 @@ func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID s
 			out.Creator = c
 		}
 	}
-	if s.jobClient != nil {
-		jobs := s.fetchJobsByContentIDs(ctx, []string{contentID})
-		if job := jobs[contentID]; job != nil {
-			out.JobSummary = jobProtoToSummary(job)
+	if s.gigClient != nil {
+		gigs := s.fetchGigsByContentIDs(ctx, []string{contentID})
+		if gig := gigs[contentID]; gig != nil {
+			out.GigSummary = gigProtoToSummary(gig)
 		}
 	}
 	if requestingUserID != nil && *requestingUserID != uuid.Nil {
@@ -1385,16 +1385,16 @@ func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID s
 	return out, nil
 }
 
-func (s *FeedService) fetchJobsByContentIDs(ctx context.Context, contentIDs []string) map[string]*jobv1.Job {
-	if s.jobClient == nil || len(contentIDs) == 0 {
+func (s *FeedService) fetchGigsByContentIDs(ctx context.Context, contentIDs []string) map[string]*gigv1.Gig {
+	if s.gigClient == nil || len(contentIDs) == 0 {
 		return nil
 	}
-	jobs, err := s.jobClient.BatchGetJobsByContentIds(ctx, contentIDs)
+	gigs, err := s.gigClient.BatchGetGigsByContentIds(ctx, contentIDs)
 	if err != nil {
-		log.Printf("Feed: BatchGetJobsByContentIds failed: %v", err)
+		log.Printf("Feed: BatchGetGigsByContentIds failed: %v", err)
 		return nil
 	}
-	return jobs
+	return gigs
 }
 
 func (s *FeedService) enqueueFallbackContentID(contentID uuid.UUID) {
@@ -1497,7 +1497,7 @@ func (s *FeedService) GetSharePreview(ctx context.Context, contentID string) (*S
 		LikeCount:    fv.LikeCount,
 		CommentCount: fv.CommentCount,
 		ShareCount:   fv.ShareCount,
-		Job:          fv.JobSummary,
+		Gig:          fv.GigSummary,
 	}
 	base := strings.TrimSuffix(s.config.ShareLinkBaseURL, "/")
 	out.AppDeepLink = base + "/v/" + contentID

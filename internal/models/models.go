@@ -180,29 +180,29 @@ type FeedContent struct {
 	// Enriched: hero media URLs + caption from content-service.
 	HeroMediaSummary *HeroMediaSummary
 
-	// Job content: set when InternalJobService.BatchGetJobsByContentIds returns
-	// a job for this content item.
-	JobSummary *JobSummary
+	// Gig content: set when InternalGigService.BatchGetGigsByContentIds returns
+	// a gig for this content item.
+	GigSummary *GigSummary
 }
 
-// JobSummary is the feed view of a job (from job-service); used when
-// FeedContent is a job post.
-type JobSummary struct {
-	JobID          string
+// GigSummary is the feed view of a gig (from gig-service); used when
+// FeedContent is a gig post.
+type GigSummary struct {
+	GigID          string
 	Title          string
 	Tags           []string
 	EstimatedPrice int64
 	AcceptedPrice  int64
 	Currency       string
-	JobStatus      string
-	BidCount       int32
-	JobType        string
+	GigStatus      string
+	QuoteCount       int32
+	GigType        string
 	LocationName   string
 	Deadline       int64
 	Urgency        string
-	HasBid         bool
-	MyBidID        string
-	CanBid         bool
+	HasQuote         bool
+	MyQuoteID        string
+	CanQuote         bool
 }
 
 // HeroMediaSummary holds playback URLs and caption for feed display.
