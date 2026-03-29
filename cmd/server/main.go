@@ -185,26 +185,6 @@ func main() {
 				return redisClient.Ping(ctx).Err()
 			}),
 		}
-		if cfg.Interaction.Enabled && strings.TrimSpace(cfg.Interaction.ServiceURL) != "" {
-			checks = append(checks, readyCheck("interaction-service", func() error {
-				return checkHTTPDependency(r.Context(), cfg.Interaction.ServiceURL)
-			}))
-		}
-		if strings.TrimSpace(cfg.Content.ServiceURL) != "" {
-			checks = append(checks, readyCheck("content-service", func() error {
-				return checkHTTPDependency(r.Context(), cfg.Content.ServiceURL)
-			}))
-		}
-		if strings.TrimSpace(cfg.User.ServiceURL) != "" {
-			checks = append(checks, readyCheck("user-service", func() error {
-				return checkHTTPDependency(r.Context(), cfg.User.ServiceURL)
-			}))
-		}
-		if strings.TrimSpace(cfg.Gig.ServiceURL) != "" {
-			checks = append(checks, readyCheck("gig-service", func() error {
-				return checkHTTPDependency(r.Context(), cfg.Gig.ServiceURL)
-			}))
-		}
 		writeReadiness(w, checks)
 	})
 
