@@ -1089,6 +1089,7 @@ func (s *FeedService) enrichWithEngagementScores(ctx context.Context, videos []m
 		log.Printf("Feed: failed to get content scores: %v", err)
 		return
 	}
+	s.backfillMissingEngagementScores(ctx, contentIDs, scores)
 	for i := range videos {
 		contentID, err := uuid.Parse(strings.TrimSpace(videos[i].ContentID))
 		if err != nil {
@@ -1113,6 +1114,77 @@ func (s *FeedService) enrichWithEngagementScores(ctx context.Context, videos []m
 			videos[i].PublishedAt = score.CreatedAt
 		}
 	}
+}
+
+func (s *FeedService) backfillMissingEngagementScores(
+	ctx context.Context,
+	contentIDs []uuid.UUID,
+	scores map[uuid.UUID]*models.ContentScore,
+) {
+	if s.interactionClient == nil || len(contentIDs) == 0 {
+		return
+	}
+
+	missingContentIDs := missingContentScoreIDs(contentIDs, scores)
+	if len(missingContentIDs) == 0 {
+		return
+	}
+
+	contentIDStrings := make([]string, 0, len(missingContentIDs))
+	for _, contentID := range missingContentIDs {
+		contentIDStrings = append(contentIDStrings, contentID.String())
+	}
+
+	statsByContentID, err := s.interactionClient.BatchGetContentEngagementStats(ctx, contentIDStrings)
+	if err != nil {
+		log.Printf("Feed: failed to backfill engagement scores from interaction service: %v", err)
+		return
+	}
+
+	for _, contentID := range missingContentIDs {
+		stats := statsByContentID[contentID.String()]
+		if stats == nil {
+			continue
+		}
+
+		scores[contentID] = &models.ContentScore{
+			ContentID:     contentID,
+			ViewCount:     stats.ViewCount,
+			LikeCount:     stats.LikeCount,
+			CommentCount:  stats.CommentCount,
+			ShareCount:    stats.ShareCount,
+			BookmarkCount: stats.BookmarkCount,
+		}
+
+		if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
+			ctx,
+			contentID,
+			stats.ViewCount,
+			stats.LikeCount,
+			stats.CommentCount,
+			stats.ShareCount,
+			stats.BookmarkCount,
+		); upsertErr != nil {
+			log.Printf("Feed: failed to backfill missing content_score row for %s: %v", contentID, upsertErr)
+			continue
+		}
+
+		s.enqueueFallbackContentID(contentID)
+	}
+}
+
+func missingContentScoreIDs(contentIDs []uuid.UUID, scores map[uuid.UUID]*models.ContentScore) []uuid.UUID {
+	missing := make([]uuid.UUID, 0)
+	for _, contentID := range contentIDs {
+		if contentID == uuid.Nil {
+			continue
+		}
+		if scores[contentID] != nil {
+			continue
+		}
+		missing = append(missing, contentID)
+	}
+	return missing
 }
 
 // enrichWithInteractionState sets is_liked, is_bookmarked, is_following_creator, is_commented on videos using the interaction service.
@@ -1413,7 +1485,14 @@ func (s *FeedService) fetchGigsByContentIDs(ctx context.Context, contentIDs []st
 func (s *FeedService) enqueueFallbackContentID(contentID uuid.UUID) {
 	s.backfillMu.Lock()
 	defer s.backfillMu.Unlock()
-	if len(s.fallbackContentIDs) >= s.config.ProjectionFallbackQueueMax {
+	if s.fallbackContentIDs == nil {
+		s.fallbackContentIDs = make(map[uuid.UUID]struct{})
+	}
+	maxQueueSize := 5000
+	if s.config != nil && s.config.ProjectionFallbackQueueMax > 0 {
+		maxQueueSize = s.config.ProjectionFallbackQueueMax
+	}
+	if len(s.fallbackContentIDs) >= maxQueueSize {
 		return
 	}
 	s.fallbackContentIDs[contentID] = struct{}{}

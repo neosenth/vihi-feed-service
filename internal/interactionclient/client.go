@@ -100,6 +100,39 @@ func (c *Client) GetContentEngagementStats(ctx context.Context, contentID string
 	}, nil
 }
 
+// BatchGetContentEngagementStats fetches aggregate counters for multiple content
+// items from the interaction source-of-truth via the internal API.
+func (c *Client) BatchGetContentEngagementStats(ctx context.Context, contentIDs []string) (map[string]*EngagementStats, error) {
+	if len(contentIDs) == 0 {
+		return make(map[string]*EngagementStats), nil
+	}
+
+	req := connect.NewRequest(&interactionv1.BatchGetContentEngagementStatsRequest{
+		ContentIds: contentIDs,
+	})
+	req.Header().Set(serviceNameHeader, "feed-service")
+
+	resp, err := c.internalClient.BatchGetContentEngagementStats(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[string]*EngagementStats, len(resp.Msg.GetStats()))
+	for contentID, stats := range resp.Msg.GetStats() {
+		if stats == nil {
+			continue
+		}
+		result[contentID] = &EngagementStats{
+			ViewCount:     stats.GetViewCount(),
+			LikeCount:     stats.GetLikeCount(),
+			CommentCount:  stats.GetCommentCount(),
+			ShareCount:    stats.GetShareCount(),
+			BookmarkCount: stats.GetBookmarkCount(),
+		}
+	}
+	return result, nil
+}
+
 // BookmarkedContentItem holds content_id and bookmarked_at for GetUserBookmarks.
 type BookmarkedContentItem struct {
 	ContentID    string
