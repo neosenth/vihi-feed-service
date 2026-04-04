@@ -167,10 +167,10 @@ func orderStatusFromString(s string) *gigv1.OrderStatus {
 		status = gigv1.OrderStatus_ORDER_STATUS_ACTIVE
 	case "completed", "ORDER_STATUS_COMPLETED":
 		status = gigv1.OrderStatus_ORDER_STATUS_COMPLETED
-	case "cancelled_by_poster", "ORDER_STATUS_CANCELLED_BY_POSTER":
-		status = gigv1.OrderStatus_ORDER_STATUS_CANCELLED_BY_POSTER
-	case "cancelled_by_worker", "ORDER_STATUS_CANCELLED_BY_WORKER":
-		status = gigv1.OrderStatus_ORDER_STATUS_CANCELLED_BY_WORKER
+	case "cancelled_by_client", "ORDER_STATUS_CANCELLED_BY_CLIENT":
+		status = gigv1.OrderStatus_ORDER_STATUS_CANCELLED_BY_CLIENT
+	case "cancelled_by_pro", "ORDER_STATUS_CANCELLED_BY_PRO":
+		status = gigv1.OrderStatus_ORDER_STATUS_CANCELLED_BY_PRO
 	}
 	return &status
 }
