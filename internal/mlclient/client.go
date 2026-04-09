@@ -3,6 +3,7 @@ package mlclient
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"connectrpc.com/connect"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
@@ -10,9 +11,29 @@ import (
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
 )
 
+type RecommendationRequest struct {
+	UserID                string
+	Limit                 int32
+	ExcludeContentIDs     []string
+	FeedType              feedv1.FeedType
+	ViewerLocation        *feedv1.Location
+	Surface               feedv1.RankingSurface
+	DiscoveryPolicy       *feedv1.DiscoveryPolicyContext
+	CandidateContentIDs   []string
+	IncludeScoreBreakdown bool
+	RequestID             string
+}
+
+type RecommendationResponse struct {
+	Contents             []*feedv1.ScoredContent
+	ModelVersion         string
+	UsedFallbackFeatures bool
+}
+
 // Client is the client for the Feed ML service
 type Client struct {
-	client feedv1connect.FeedMLServiceClient
+	client  feedv1connect.FeedMLServiceClient
+	timeout time.Duration
 }
 
 // NewClient creates a new Feed ML client
@@ -22,27 +43,39 @@ func NewClient(cfg *config.FeedMLConfig) *Client {
 	}
 
 	client := feedv1connect.NewFeedMLServiceClient(
-		http.DefaultClient,
+		&http.Client{Timeout: cfg.Timeout},
 		cfg.Addr(),
 		connect.WithGRPC(), // Use gRPC protocol
 	)
 
 	return &Client{
-		client: client,
+		client:  client,
+		timeout: cfg.Timeout,
 	}
 }
 
 // GetRecommendations calls the ML service to get content recommendations.
-func (c *Client) GetRecommendations(ctx context.Context, userID string, limit int32, feedType string, excludeContentIDs []string) ([]*feedv1.ScoredContent, error) {
+func (c *Client) GetRecommendations(ctx context.Context, request RecommendationRequest) (*RecommendationResponse, error) {
 	if c == nil {
-		return nil, nil // Fallback gracefully if disabled
+		return nil, nil
+	}
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
 	}
 
 	req := connect.NewRequest(&feedv1.GetRecommendationsRequest{
-		UserId:            userID,
-		Limit:             limit,
-		FeedType:          decodeFeedType(feedType),
-		ExcludeContentIds: excludeContentIDs,
+		UserId:                request.UserID,
+		Limit:                 request.Limit,
+		ExcludeContentIds:     request.ExcludeContentIDs,
+		FeedType:              request.FeedType,
+		ViewerLocation:        request.ViewerLocation,
+		Surface:               request.Surface,
+		DiscoveryPolicy:       request.DiscoveryPolicy,
+		CandidateContentIds:   request.CandidateContentIDs,
+		IncludeScoreBreakdown: request.IncludeScoreBreakdown,
+		RequestId:             request.RequestID,
 	})
 
 	resp, err := c.client.GetRecommendations(ctx, req)
@@ -50,14 +83,9 @@ func (c *Client) GetRecommendations(ctx context.Context, userID string, limit in
 		return nil, err
 	}
 
-	return resp.Msg.Contents, nil
-}
-
-func decodeFeedType(ft string) feedv1.FeedType {
-	switch ft {
-	case "fyp":
-		return feedv1.FeedType_FEED_TYPE_FOR_YOU
-	default:
-		return feedv1.FeedType_FEED_TYPE_UNSPECIFIED
-	}
+	return &RecommendationResponse{
+		Contents:             resp.Msg.GetContents(),
+		ModelVersion:         resp.Msg.GetModelVersion(),
+		UsedFallbackFeatures: resp.Msg.GetUsedFallbackFeatures(),
+	}, nil
 }

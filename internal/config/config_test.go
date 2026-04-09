@@ -14,6 +14,7 @@ func TestValidateRequiresExplicitFeedDependenciesInCluster(t *testing.T) {
 	t.Setenv("NATS_SUBJECT_EVENTS", "")
 	t.Setenv("NATS_SUBJECT_VIDEO_LIFECYCLE", "")
 	t.Setenv("NATS_SUBJECT_CONTENT_EVENTS", "")
+	t.Setenv("NATS_SUBJECT_USER_EVENTS", "")
 	t.Setenv("NATS_DURABLE", "")
 
 	cfg := &Config{
@@ -35,6 +36,7 @@ func TestValidateRequiresExplicitFeedDependenciesInCluster(t *testing.T) {
 			SubjectEvents:         "vihi.interaction.engagement.events.v1",
 			SubjectVideoLifecycle: "vihi.video.lifecycle.events.v1",
 			SubjectContentEvents:  "vihi.content.events.v1",
+			SubjectUserEvents:     "vihi.user.events.v1",
 		},
 		Content:     ContentServiceConfig{ServiceURL: "http://localhost:8016", Timeout: 5 * time.Second},
 		User:        UserServiceConfig{ServiceURL: "http://localhost:8001", Timeout: 5 * time.Second},
@@ -57,6 +59,7 @@ func TestValidateAllowsClusterFeedDependencies(t *testing.T) {
 	t.Setenv("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1")
 	t.Setenv("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1")
 	t.Setenv("NATS_SUBJECT_CONTENT_EVENTS", "vihi.content.events.v1")
+	t.Setenv("NATS_SUBJECT_USER_EVENTS", "vihi.user.events.v1")
 	t.Setenv("NATS_DURABLE", "feed-service-group")
 
 	cfg := &Config{
@@ -78,6 +81,7 @@ func TestValidateAllowsClusterFeedDependencies(t *testing.T) {
 			SubjectEvents:         "vihi.interaction.engagement.events.v1",
 			SubjectVideoLifecycle: "vihi.video.lifecycle.events.v1",
 			SubjectContentEvents:  "vihi.content.events.v1",
+			SubjectUserEvents:     "vihi.user.events.v1",
 		},
 		Content:     ContentServiceConfig{ServiceURL: "http://content-service:8016", Timeout: 5 * time.Second},
 		User:        UserServiceConfig{ServiceURL: "http://user-service:8001", Timeout: 5 * time.Second},

@@ -30,6 +30,7 @@ type Location struct {
 	Country     string
 	CountryCode string
 	PlaceName   string
+	UpdatedAt   time.Time
 }
 
 // UserFeed represents a pre-computed feed entry
@@ -71,6 +72,45 @@ type UserPreference struct {
 	Category        string    `db:"category"`
 	PreferenceLevel int       `db:"preference_level"`
 	UpdatedAt       time.Time `db:"updated_at"`
+}
+
+// FeedDiscoverySettings represents user-owned nearby gig discovery preferences.
+type FeedDiscoverySettings struct {
+	ShowOnlyNearbyGigs bool      `json:"show_only_nearby_gigs"`
+	GigRadiusKm        int32     `json:"gig_radius_km"`
+	UpdatedAt          time.Time `json:"updated_at,omitempty"`
+}
+
+type HashtagSummary struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	UseCount int64  `json:"use_count"`
+}
+
+type DiscoverHomeNotice struct {
+	Type    string `json:"type"`
+	Title   string `json:"title"`
+	Message string `json:"message"`
+}
+
+type DiscoverSection struct {
+	Type      string           `json:"type"`
+	Title     string           `json:"title"`
+	HasMore   bool             `json:"has_more"`
+	FeedItems []FeedContent    `json:"feed_items,omitempty"`
+	Creators  []CreatorSummary `json:"creators,omitempty"`
+	Hashtags  []HashtagSummary `json:"hashtags,omitempty"`
+}
+
+type DiscoverHome struct {
+	Sections []DiscoverSection  `json:"sections"`
+	Notice   *DiscoverHomeNotice `json:"notice,omitempty"`
+}
+
+type DiscoverSectionPage struct {
+	Section DiscoverSection   `json:"section"`
+	Total   int64             `json:"total"`
+	Notice  *DiscoverHomeNotice `json:"notice,omitempty"`
 }
 
 // TrendingContent represents a cached trending content item.
@@ -195,14 +235,14 @@ type GigSummary struct {
 	AcceptedPrice  int64
 	Currency       string
 	GigStatus      string
-	QuoteCount       int32
+	QuoteCount     int32
 	GigType        string
 	LocationName   string
 	Deadline       int64
 	Urgency        string
-	HasQuote         bool
-	MyQuoteID        string
-	CanQuote         bool
+	HasQuote       bool
+	MyQuoteID      string
+	CanQuote       bool
 }
 
 // HeroMediaSummary holds playback URLs and caption for feed display.
@@ -243,6 +283,8 @@ const (
 	FeedTypeFollowing = "following"
 	FeedTypeNearby    = "nearby"
 	FeedTypeTrending  = "trending"
+	FeedTypeDiscoverHome = "discover_home"
+	FeedTypeDiscoverSection = "discover_section"
 	FeedTypeCategory  = "category"
 	FeedTypeHashtag   = "hashtag"
 	FeedTypeSound     = "sound"
@@ -289,6 +331,21 @@ const (
 	FeedReasonRelevant       = "relevant"
 )
 
+const (
+	DiscoverSectionUrgentGigs          = "urgent_gigs"
+	DiscoverSectionNearbyGigs          = "nearby_gigs"
+	DiscoverSectionRemoteAndHybridGigs = "remote_and_hybrid_gigs"
+	DiscoverSectionVideos              = "videos"
+	DiscoverSectionPeople              = "people"
+	DiscoverSectionTopics              = "topics"
+)
+
+const (
+	DiscoverNoticeMissingLocation = "missing_location"
+	DiscoverNoticeLocationStale   = "location_stale"
+	DiscoverNoticeNoNearbyGigs    = "no_nearby_gigs"
+)
+
 // CloudEventEnvelope represents the CloudEvents v1.0 structure
 type CloudEventEnvelope struct {
 	SpecVersion string          `json:"specversion"`
@@ -301,18 +358,19 @@ type CloudEventEnvelope struct {
 
 // Event types consumed by feed-service
 const (
-	EventTypeLikeCreated     = "interaction.like.created"
-	EventTypeLikeDeleted     = "interaction.like.deleted"
-	EventTypeCommentCreated  = "interaction.comment.created"
-	EventTypeCommentUpdated  = "interaction.comment.updated"
-	EventTypeCommentDeleted  = "interaction.comment.deleted"
-	EventTypeShareCreated    = "interaction.share.created"
-	EventTypeShareDeleted    = "interaction.share.deleted"
-	EventTypeBookmarkCreated = "interaction.bookmark.created"
-	EventTypeBookmarkDeleted = "interaction.bookmark.deleted"
-	EventTypeViewStarted     = "interaction.view.started"
-	EventTypeViewCounted     = "interaction.view.counted"
-	EventTypeViewCompleted   = "interaction.view.completed"
-	EventTypeVideoCreated    = "video.upload.completed"
-	EventTypeVideoDeleted    = "video.deleted"
+	EventTypeLikeCreated                  = "interaction.like.created"
+	EventTypeLikeDeleted                  = "interaction.like.deleted"
+	EventTypeCommentCreated               = "interaction.comment.created"
+	EventTypeCommentUpdated               = "interaction.comment.updated"
+	EventTypeCommentDeleted               = "interaction.comment.deleted"
+	EventTypeShareCreated                 = "interaction.share.created"
+	EventTypeShareDeleted                 = "interaction.share.deleted"
+	EventTypeBookmarkCreated              = "interaction.bookmark.created"
+	EventTypeBookmarkDeleted              = "interaction.bookmark.deleted"
+	EventTypeViewStarted                  = "interaction.view.started"
+	EventTypeViewCounted                  = "interaction.view.counted"
+	EventTypeViewCompleted                = "interaction.view.completed"
+	EventTypeVideoCreated                 = "video.upload.completed"
+	EventTypeVideoDeleted                 = "video.deleted"
+	EventTypeUserDiscoverySettingsUpdated = "user.discovery_settings.updated"
 )

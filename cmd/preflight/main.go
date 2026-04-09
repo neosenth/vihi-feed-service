@@ -97,6 +97,9 @@ func main() {
 		runCheck(ctx, "nats-content-events", func(context.Context) error {
 			return requireStreamSubject(js, streamExpectation{Stream: "CONTENT_EVENTS", Subject: cfg.NATS.SubjectContentEvents})
 		}),
+		runCheck(ctx, "nats-user-events", func(context.Context) error {
+			return requireStreamSubject(js, streamExpectation{Stream: "USER_CHAT_EVENTS", Subject: cfg.NATS.SubjectUserEvents})
+		}),
 		runCheck(ctx, "consumer-video-events", func(context.Context) error {
 			return requireConsumer(js, consumerExpectation{Stream: "VIDEO_EVENTS", Durable: cfg.NATS.Durable, Subject: cfg.NATS.SubjectVideoLifecycle})
 		}),
@@ -105,6 +108,9 @@ func main() {
 		}),
 		runCheck(ctx, "consumer-content-events", func(context.Context) error {
 			return requireConsumer(js, consumerExpectation{Stream: "CONTENT_EVENTS", Durable: cfg.NATS.Durable, Subject: cfg.NATS.SubjectContentEvents})
+		}),
+		runCheck(ctx, "consumer-user-events", func(context.Context) error {
+			return requireConsumer(js, consumerExpectation{Stream: "USER_CHAT_EVENTS", Durable: cfg.NATS.Durable + "-user", Subject: cfg.NATS.SubjectUserEvents})
 		}),
 	}
 

@@ -15,6 +15,7 @@ type Config struct {
 	Service     ServiceConfig
 	Database    DatabaseConfig
 	Redis       RedisConfig
+	RateLimit   RateLimitConfig
 	NATS        NATSConfig
 	FeedML      FeedMLConfig
 	Feed        FeedSettings
@@ -92,6 +93,20 @@ type RedisConfig struct {
 	KeyPrefix        string
 }
 
+// RateLimitConfig holds public endpoint throttling settings.
+type RateLimitConfig struct {
+	Enabled             bool
+	FailOpen            bool
+	TrustProxyHeaders   bool
+	KeyPrefix           string
+	FeedRPM             int
+	FeedBurst           int
+	DiscoverRPM         int
+	DiscoverBurst       int
+	UpdateLocationRPM   int
+	UpdateLocationBurst int
+}
+
 // NATSConfig holds NATS settings
 type NATSConfig struct {
 	Servers               []string
@@ -100,14 +115,27 @@ type NATSConfig struct {
 	SubjectEvents         string
 	SubjectVideoLifecycle string
 	SubjectContentEvents  string
+	SubjectUserEvents     string
 }
 
 // FeedMLConfig holds ML service connection settings
 type FeedMLConfig struct {
-	Host    string
-	Port    int
-	Timeout time.Duration
-	Enabled bool
+	Host                        string
+	Port                        int
+	Timeout                     time.Duration
+	Enabled                     bool
+	ModelVersion                string
+	EnableFYPRerank             bool
+	EnableFollowingRerank       bool
+	EnableDiscoverRerank        bool
+	EnableSearchRerank          bool
+	RolloutPercentFYP           int
+	RolloutPercentFollowing     int
+	RolloutPercentDiscover      int
+	RolloutPercentSearch        int
+	CohortSalt                  string
+	DebugScoreBreakdownSampling float64
+	FallbackCacheTTL            time.Duration
 }
 
 // FeedSettings holds feed generation settings
@@ -187,6 +215,18 @@ func Load() (*Config, error) {
 			MinIdleConns:     getEnvAsIntOrDefault("REDIS_MIN_IDLE_CONNS", 2),
 			KeyPrefix:        getEnvOrDefault("REDIS_KEY_PREFIX", ""),
 		},
+		RateLimit: RateLimitConfig{
+			Enabled:             getEnvAsBoolOrDefault("RATE_LIMIT_ENABLED", true),
+			FailOpen:            getEnvAsBoolOrDefault("RATE_LIMIT_FAIL_OPEN", true),
+			TrustProxyHeaders:   getEnvAsBoolOrDefault("RATE_LIMIT_TRUST_PROXY_HEADERS", true),
+			KeyPrefix:           getEnvOrDefault("RATE_LIMIT_KEY_PREFIX", "feed-service:rate-limit"),
+			FeedRPM:             getEnvAsIntOrDefault("RATE_LIMIT_FEED_RPM", 60),
+			FeedBurst:           getEnvAsIntOrDefault("RATE_LIMIT_FEED_BURST", 20),
+			DiscoverRPM:         getEnvAsIntOrDefault("RATE_LIMIT_DISCOVER_RPM", 60),
+			DiscoverBurst:       getEnvAsIntOrDefault("RATE_LIMIT_DISCOVER_BURST", 20),
+			UpdateLocationRPM:   getEnvAsIntOrDefault("RATE_LIMIT_UPDATE_LOCATION_RPM", 24),
+			UpdateLocationBurst: getEnvAsIntOrDefault("RATE_LIMIT_UPDATE_LOCATION_BURST", 6),
+		},
 		NATS: NATSConfig{
 			Servers:               getEnvSlice("NATS_SERVERS", []string{"nats://localhost:4222"}),
 			AuthToken:             getEnvOrDefault("NATS_AUTH_TOKEN", ""),
@@ -194,12 +234,25 @@ func Load() (*Config, error) {
 			SubjectEvents:         getEnvOrDefault("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1"),
 			SubjectVideoLifecycle: getEnvOrDefault("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1"),
 			SubjectContentEvents:  getEnvOrDefault("NATS_SUBJECT_CONTENT_EVENTS", "vihi.content.events.v1"),
+			SubjectUserEvents:     getEnvOrDefault("NATS_SUBJECT_USER_EVENTS", "vihi.user.events.v1"),
 		},
 		FeedML: FeedMLConfig{
-			Host:    getEnvOrDefault("FEED_ML_HOST", "localhost"),
-			Port:    getEnvAsIntOrDefault("FEED_ML_PORT", 50051),
-			Timeout: getEnvAsDurationOrDefault("FEED_ML_TIMEOUT", 5*time.Second),
-			Enabled: getEnvAsBoolOrDefault("FEED_ML_ENABLED", false),
+			Host:                        getEnvOrDefault("FEED_ML_HOST", "localhost"),
+			Port:                        getEnvAsIntOrDefault("FEED_ML_PORT", 50051),
+			Timeout:                     getEnvAsDurationOrDefault("FEED_ML_TIMEOUT", 150*time.Millisecond),
+			Enabled:                     getEnvAsBoolOrDefault("FEED_ML_ENABLED", false),
+			ModelVersion:                getEnvOrDefault("FEED_ML_MODEL_VERSION", "phase7-v1"),
+			EnableFYPRerank:             getEnvAsBoolOrDefault("FEED_ML_ENABLE_FYP_RERANK", false),
+			EnableFollowingRerank:       getEnvAsBoolOrDefault("FEED_ML_ENABLE_FOLLOWING_RERANK", false),
+			EnableDiscoverRerank:        getEnvAsBoolOrDefault("FEED_ML_ENABLE_DISCOVER_RERANK", false),
+			EnableSearchRerank:          getEnvAsBoolOrDefault("FEED_ML_ENABLE_SEARCH_RERANK", false),
+			RolloutPercentFYP:           getEnvAsIntOrDefault("FEED_ML_ROLLOUT_PERCENT_FYP", 0),
+			RolloutPercentFollowing:     getEnvAsIntOrDefault("FEED_ML_ROLLOUT_PERCENT_FOLLOWING", 0),
+			RolloutPercentDiscover:      getEnvAsIntOrDefault("FEED_ML_ROLLOUT_PERCENT_DISCOVER", 0),
+			RolloutPercentSearch:        getEnvAsIntOrDefault("FEED_ML_ROLLOUT_PERCENT_SEARCH", 0),
+			CohortSalt:                  getEnvOrDefault("FEED_ML_COHORT_SALT", ""),
+			DebugScoreBreakdownSampling: getEnvAsFloatOrDefault("FEED_ML_DEBUG_SCORE_BREAKDOWN_SAMPLE_RATE", 0.01),
+			FallbackCacheTTL:            getEnvAsDurationOrDefault("FEED_ML_FALLBACK_CACHE_TTL", 30*time.Second),
 		},
 		Feed: FeedSettings{
 			FYPSize:       getEnvAsIntOrDefault("FEED_FYP_SIZE", 50),
@@ -270,6 +323,20 @@ func (c *Config) Validate() error {
 	if c.Database.Database == "" {
 		return fmt.Errorf("database name is required")
 	}
+	if c.RateLimit.Enabled {
+		if c.RateLimit.KeyPrefix == "" {
+			return fmt.Errorf("RATE_LIMIT_KEY_PREFIX is required when rate limiting is enabled")
+		}
+		if c.RateLimit.FeedRPM <= 0 || c.RateLimit.FeedBurst <= 0 {
+			return fmt.Errorf("RATE_LIMIT_FEED_RPM and RATE_LIMIT_FEED_BURST must be > 0")
+		}
+		if c.RateLimit.DiscoverRPM <= 0 || c.RateLimit.DiscoverBurst <= 0 {
+			return fmt.Errorf("RATE_LIMIT_DISCOVER_RPM and RATE_LIMIT_DISCOVER_BURST must be > 0")
+		}
+		if c.RateLimit.UpdateLocationRPM <= 0 || c.RateLimit.UpdateLocationBurst <= 0 {
+			return fmt.Errorf("RATE_LIMIT_UPDATE_LOCATION_RPM and RATE_LIMIT_UPDATE_LOCATION_BURST must be > 0")
+		}
+	}
 	if c.Redis.Mode == "sentinel" {
 		if len(c.Redis.SentinelAddrs) == 0 {
 			return fmt.Errorf("REDIS_SENTINEL_ADDRS is required in sentinel mode")
@@ -302,6 +369,9 @@ func (c *Config) Validate() error {
 	if err := validateRequiredSetting("NATS_SUBJECT_CONTENT_EVENTS", c.NATS.SubjectContentEvents); err != nil {
 		return err
 	}
+	if err := validateRequiredSetting("NATS_SUBJECT_USER_EVENTS", c.NATS.SubjectUserEvents); err != nil {
+		return err
+	}
 	if err := validateRequiredSetting("NATS_DURABLE", c.NATS.Durable); err != nil {
 		return err
 	}
@@ -321,6 +391,28 @@ func (c *Config) Validate() error {
 		if err := validateUpstreamServiceURL("INTERACTION_SERVICE_URL", c.Interaction.ServiceURL); err != nil {
 			return err
 		}
+	}
+	if c.FeedML.DebugScoreBreakdownSampling < 0 || c.FeedML.DebugScoreBreakdownSampling > 1 {
+		return fmt.Errorf("FEED_ML_DEBUG_SCORE_BREAKDOWN_SAMPLE_RATE must be between 0 and 1")
+	}
+	for name, value := range map[string]int{
+		"FEED_ML_ROLLOUT_PERCENT_FYP":       c.FeedML.RolloutPercentFYP,
+		"FEED_ML_ROLLOUT_PERCENT_FOLLOWING": c.FeedML.RolloutPercentFollowing,
+		"FEED_ML_ROLLOUT_PERCENT_DISCOVER":  c.FeedML.RolloutPercentDiscover,
+		"FEED_ML_ROLLOUT_PERCENT_SEARCH":    c.FeedML.RolloutPercentSearch,
+	} {
+		if value < 0 || value > 100 {
+			return fmt.Errorf("%s must be between 0 and 100", name)
+		}
+	}
+	if (c.FeedML.RolloutPercentFYP > 0 ||
+		c.FeedML.RolloutPercentFollowing > 0 ||
+		c.FeedML.RolloutPercentDiscover > 0 ||
+		c.FeedML.RolloutPercentSearch > 0) && strings.TrimSpace(c.FeedML.CohortSalt) == "" {
+		return fmt.Errorf("FEED_ML_COHORT_SALT is required when any FEED_ML_ROLLOUT_PERCENT_* is greater than 0")
+	}
+	if c.FeedML.FallbackCacheTTL < 0 {
+		return fmt.Errorf("FEED_ML_FALLBACK_CACHE_TTL must be >= 0")
 	}
 	return nil
 }

@@ -87,6 +87,11 @@ func (h *FeedHandler) GetFollowingFeed(ctx context.Context, req *connect.Request
 		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
 	}
 
+	var loc *models.Location
+	if req.Msg.UserLocation != nil {
+		loc = protoToLocation(req.Msg.UserLocation)
+	}
+
 	page, pageSize := extractPagination(req.Msg.Pagination)
 
 	var followingIDs []uuid.UUID
@@ -101,7 +106,7 @@ func (h *FeedHandler) GetFollowingFeed(ctx context.Context, req *connect.Request
 		}
 	}
 
-	videos, total, hasNew, err := h.feedService.GetFollowingFeed(ctx, userID, followingIDs, page, pageSize, req.Msg.IncludeSeen)
+	videos, total, hasNew, err := h.feedService.GetFollowingFeed(ctx, userID, followingIDs, loc, page, pageSize, req.Msg.IncludeSeen)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -186,6 +191,57 @@ func (h *FeedHandler) GetCreatorFeed(ctx context.Context, req *connect.Request[f
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}
 	return connect.NewResponse(resp), nil
+}
+
+func (h *FeedHandler) GetDiscoverHome(ctx context.Context, req *connect.Request[feedv1.GetDiscoverHomeRequest]) (*connect.Response[feedv1.GetDiscoverHomeResponse], error) {
+	userID := middleware.MustGetUserID(ctx)
+	if userID == uuid.Nil {
+		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
+	}
+
+	var loc *models.Location
+	if req.Msg.UserLocation != nil {
+		loc = protoToLocation(req.Msg.UserLocation)
+	}
+
+	_, pageSize := extractPagination(req.Msg.Pagination)
+	home, err := h.feedService.GetDiscoverHome(ctx, userID, loc, pageSize)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+
+	return connect.NewResponse(&feedv1.GetDiscoverHomeResponse{
+		Sections: discoverSectionsToProto(home.Sections),
+		Notice:   discoverNoticeToProto(home.Notice),
+	}), nil
+}
+
+func (h *FeedHandler) GetDiscoverSection(ctx context.Context, req *connect.Request[feedv1.GetDiscoverSectionRequest]) (*connect.Response[feedv1.GetDiscoverSectionResponse], error) {
+	userID := middleware.MustGetUserID(ctx)
+	if userID == uuid.Nil {
+		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
+	}
+
+	var loc *models.Location
+	if req.Msg.UserLocation != nil {
+		loc = protoToLocation(req.Msg.UserLocation)
+	}
+
+	sectionType := discoverSectionTypeFromProto(req.Msg.SectionType)
+	if sectionType == "" {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	sectionPage, err := h.feedService.GetDiscoverSection(ctx, userID, sectionType, loc, page, pageSize)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+
+	return connect.NewResponse(&feedv1.GetDiscoverSectionResponse{
+		Section:    discoverSectionToProto(sectionPage.Section),
+		Pagination: createPaginationResponse(page, pageSize, sectionPage.Total),
+		Notice:     discoverNoticeToProto(sectionPage.Notice),
+	}), nil
 }
 
 // GetBookmarkFeed returns the current user's bookmarked videos (Saved tab).
@@ -517,6 +573,123 @@ func locationToProto(loc *models.Location) *feedv1.Location {
 	}
 }
 
+func discoverSectionsToProto(sections []models.DiscoverSection) []*feedv1.DiscoverSection {
+	out := make([]*feedv1.DiscoverSection, 0, len(sections))
+	for _, section := range sections {
+		out = append(out, discoverSectionToProto(section))
+	}
+	return out
+}
+
+func discoverSectionToProto(section models.DiscoverSection) *feedv1.DiscoverSection {
+	if section.Type == "" {
+		return nil
+	}
+	out := &feedv1.DiscoverSection{
+		Type:    discoverSectionTypeToProto(section.Type),
+		Title:   section.Title,
+		HasMore: section.HasMore,
+	}
+	if len(section.FeedItems) > 0 {
+		out.FeedItems = feedItemsToProto(section.FeedItems)
+	}
+	if len(section.Creators) > 0 {
+		out.Creators = creatorSummariesToProto(section.Creators)
+	}
+	if len(section.Hashtags) > 0 {
+		out.Hashtags = hashtagSummariesToProto(section.Hashtags)
+	}
+	return out
+}
+
+func creatorSummariesToProto(creators []models.CreatorSummary) []*feedv1.CreatorSummary {
+	out := make([]*feedv1.CreatorSummary, 0, len(creators))
+	for _, creator := range creators {
+		out = append(out, &feedv1.CreatorSummary{
+			Id:          creator.ID.String(),
+			Username:    creator.Username,
+			DisplayName: creator.DisplayName,
+			AvatarUrl:   creator.AvatarURL,
+			IsVerified:  creator.IsVerified,
+		})
+	}
+	return out
+}
+
+func hashtagSummariesToProto(hashtags []models.HashtagSummary) []*feedv1.HashtagSummary {
+	out := make([]*feedv1.HashtagSummary, 0, len(hashtags))
+	for _, hashtag := range hashtags {
+		out = append(out, &feedv1.HashtagSummary{
+			Id:       hashtag.ID,
+			Name:     hashtag.Name,
+			UseCount: hashtag.UseCount,
+		})
+	}
+	return out
+}
+
+func discoverNoticeToProto(notice *models.DiscoverHomeNotice) *feedv1.DiscoverHomeNotice {
+	if notice == nil {
+		return nil
+	}
+	return &feedv1.DiscoverHomeNotice{
+		Type:    discoverNoticeTypeToProto(notice.Type),
+		Title:   notice.Title,
+		Message: notice.Message,
+	}
+}
+
+func discoverSectionTypeFromProto(sectionType feedv1.DiscoverSectionType) string {
+	switch sectionType {
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_URGENT_GIGS:
+		return models.DiscoverSectionUrgentGigs
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_NEARBY_GIGS:
+		return models.DiscoverSectionNearbyGigs
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_REMOTE_AND_HYBRID_GIGS:
+		return models.DiscoverSectionRemoteAndHybridGigs
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_VIDEOS:
+		return models.DiscoverSectionVideos
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_PEOPLE:
+		return models.DiscoverSectionPeople
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_TOPICS:
+		return models.DiscoverSectionTopics
+	default:
+		return ""
+	}
+}
+
+func discoverSectionTypeToProto(sectionType string) feedv1.DiscoverSectionType {
+	switch sectionType {
+	case models.DiscoverSectionUrgentGigs:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_URGENT_GIGS
+	case models.DiscoverSectionNearbyGigs:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_NEARBY_GIGS
+	case models.DiscoverSectionRemoteAndHybridGigs:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_REMOTE_AND_HYBRID_GIGS
+	case models.DiscoverSectionVideos:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_VIDEOS
+	case models.DiscoverSectionPeople:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_PEOPLE
+	case models.DiscoverSectionTopics:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_TOPICS
+	default:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_UNSPECIFIED
+	}
+}
+
+func discoverNoticeTypeToProto(noticeType string) feedv1.DiscoverHomeNoticeType {
+	switch noticeType {
+	case models.DiscoverNoticeMissingLocation:
+		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_MISSING_LOCATION
+	case models.DiscoverNoticeLocationStale:
+		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_LOCATION_STALE
+	case models.DiscoverNoticeNoNearbyGigs:
+		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_NO_NEARBY_GIGS
+	default:
+		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_UNSPECIFIED
+	}
+}
+
 func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 	result := make([]*feedv1.FeedItem, len(videos))
 	for i, v := range videos {
@@ -602,14 +775,14 @@ func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 		AcceptedPrice:  j.AcceptedPrice,
 		Currency:       j.Currency,
 		GigStatus:      j.GigStatus,
-		QuoteCount:       j.QuoteCount,
+		QuoteCount:     j.QuoteCount,
 		GigType:        j.GigType,
 		LocationName:   j.LocationName,
 		Deadline:       j.Deadline,
 		Urgency:        j.Urgency,
-		HasQuote:         j.HasQuote,
-		MyQuoteId:        j.MyQuoteID,
-		CanQuote:         j.CanQuote,
+		HasQuote:       j.HasQuote,
+		MyQuoteId:      j.MyQuoteID,
+		CanQuote:       j.CanQuote,
 	}
 }
 

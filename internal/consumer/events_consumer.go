@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
@@ -41,6 +40,15 @@ type feedProjectionStore interface {
 	DeleteContentFromFeeds(ctx context.Context, contentID string) error
 }
 
+type feedCacheStore interface {
+	DeleteFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) error
+	DeleteDiscoverHome(ctx context.Context, userID uuid.UUID) error
+	DeleteDiscoverSection(ctx context.Context, userID uuid.UUID) error
+	InvalidateFeed(ctx context.Context, userID uuid.UUID, feedType, variant string) error
+	InvalidateTrending(ctx context.Context, period, region string) error
+	InvalidateAllFeedCaches(ctx context.Context) error
+}
+
 // EventsConsumer consumes CloudEvents from JetStream using one pull subscription per subject.
 type EventsConsumer struct {
 	nc               *nats.Conn
@@ -49,7 +57,7 @@ type EventsConsumer struct {
 	contentScoreRepo contentScoreUpdater
 	contentClient    *contentclient.Client
 	feedRepo         feedProjectionStore
-	feedCache        *cache.FeedCache
+	feedCache        feedCacheStore
 	cfg              *config.NATSConfig
 	stopChan         chan struct{}
 	mu               sync.RWMutex
@@ -62,10 +70,10 @@ func NewEventsConsumer(
 	contentScoreRepo *repository.ContentScoreRepository,
 	contentClient *contentclient.Client,
 	feedRepo *repository.FeedRepository,
-	feedCache *cache.FeedCache,
+	feedCache feedCacheStore,
 ) *EventsConsumer {
 	c := &EventsConsumer{
-		subs:             make([]subjectSubscription, 0, 2),
+		subs:             make([]subjectSubscription, 0, 4),
 		contentScoreRepo: contentScoreRepo,
 		contentClient:    contentClient,
 		feedRepo:         feedRepo,
@@ -92,7 +100,7 @@ func NewEventsConsumer(
 	c.nc = nc
 	c.js = js
 
-	subjects := []string{cfg.SubjectEvents, cfg.SubjectVideoLifecycle, cfg.SubjectContentEvents}
+	subjects := []string{cfg.SubjectEvents, cfg.SubjectVideoLifecycle, cfg.SubjectContentEvents, cfg.SubjectUserEvents}
 	for _, subject := range subjects {
 		if strings.TrimSpace(subject) == "" {
 			continue
@@ -208,6 +216,8 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, payload []byte) e
 		return c.handleVideoCreatedEvent(ctx, ce.Data)
 	case models.EventTypeVideoDeleted:
 		return c.handleVideoDeletedEvent(ctx, ce.Data)
+	case models.EventTypeUserDiscoverySettingsUpdated:
+		return c.handleDiscoverySettingsUpdatedEvent(ctx, ce.Data)
 	case "content.updated", "content.published", "content.archived", "content.tombstoned", "content.hero_media_changed", "content.gig_extension_updated":
 		return c.handleContentLifecycleEvent(ctx, ce.ID, ce.Type, ce.Data)
 	default:
@@ -293,6 +303,37 @@ func (c *EventsConsumer) handleViewEvent(ctx context.Context, eventID, eventType
 	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 		return c.contentScoreRepo.IncrementViewCount(ctx, contentID)
 	})
+}
+
+func (c *EventsConsumer) handleDiscoverySettingsUpdatedEvent(ctx context.Context, data json.RawMessage) error {
+	if c.feedCache == nil {
+		return nil
+	}
+	var event struct {
+		UserID string `json:"user_id"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		return err
+	}
+	userID, err := uuid.Parse(event.UserID)
+	if err != nil {
+		return err
+	}
+	if err := c.feedCache.DeleteFeedDiscoverySettings(ctx, userID); err != nil {
+		return err
+	}
+	if err := c.feedCache.DeleteDiscoverHome(ctx, userID); err != nil {
+		return err
+	}
+	if err := c.feedCache.DeleteDiscoverSection(ctx, userID); err != nil {
+		return err
+	}
+	for _, feedType := range []string{models.FeedTypeFYP, models.FeedTypeFollowing} {
+		if err := c.feedCache.InvalidateFeed(ctx, userID, feedType, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {

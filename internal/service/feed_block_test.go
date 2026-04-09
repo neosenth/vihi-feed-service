@@ -18,6 +18,10 @@ func (f *fakeBlockStatusResolver) GetUsersBatch(ctx context.Context, userIDs []u
 	return map[uuid.UUID]*models.CreatorSummary{}, nil
 }
 
+func (f *fakeBlockStatusResolver) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {
+	return nil, nil
+}
+
 func (f *fakeBlockStatusResolver) GetBlockedUserIDs(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
 	if f.err != nil {
 		return nil, f.err

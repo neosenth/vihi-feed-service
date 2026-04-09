@@ -71,6 +71,41 @@ func (f *fakeFeedProjectionStore) DeleteContentFromFeeds(_ context.Context, cont
 	return nil
 }
 
+type fakeConsumerFeedCache struct {
+	deletedSettings []uuid.UUID
+	deletedHomes    []uuid.UUID
+	deletedSections []uuid.UUID
+	invalidations   []string
+}
+
+func (f *fakeConsumerFeedCache) DeleteFeedDiscoverySettings(_ context.Context, userID uuid.UUID) error {
+	f.deletedSettings = append(f.deletedSettings, userID)
+	return nil
+}
+
+func (f *fakeConsumerFeedCache) DeleteDiscoverHome(_ context.Context, userID uuid.UUID) error {
+	f.deletedHomes = append(f.deletedHomes, userID)
+	return nil
+}
+
+func (f *fakeConsumerFeedCache) DeleteDiscoverSection(_ context.Context, userID uuid.UUID) error {
+	f.deletedSections = append(f.deletedSections, userID)
+	return nil
+}
+
+func (f *fakeConsumerFeedCache) InvalidateFeed(_ context.Context, userID uuid.UUID, feedType, variant string) error {
+	f.invalidations = append(f.invalidations, feedType+":"+variant)
+	return nil
+}
+
+func (f *fakeConsumerFeedCache) InvalidateTrending(_ context.Context, period, region string) error {
+	return nil
+}
+
+func (f *fakeConsumerFeedCache) InvalidateAllFeedCaches(_ context.Context) error {
+	return nil
+}
+
 func (f *fakeContentScoreRepo) ApplyEventOnce(_ context.Context, eventID, _ string, contentID *uuid.UUID, fn func() error) error {
 	if f.eventCalls == nil {
 		f.eventCalls = make(map[string]int)
@@ -259,6 +294,43 @@ func TestHandleContentLifecycleEvent_PublishedUpsertsProjectionOnce(t *testing.T
 	}
 	if len(repo.upsertedScores) != 1 {
 		t.Fatalf("expected duplicate published event to be ignored, got %d upserts", len(repo.upsertedScores))
+	}
+}
+
+func TestHandleDiscoverySettingsUpdatedEvent_InvalidatesSettingsAndPersonalizedFeeds(t *testing.T) {
+	feedCache := &fakeConsumerFeedCache{}
+	c := &EventsConsumer{feedCache: feedCache}
+	userID := uuid.New()
+	payload, err := json.Marshal(map[string]any{
+		"user_id": userID.String(),
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleDiscoverySettingsUpdatedEvent(context.Background(), payload); err != nil {
+		t.Fatalf("handleDiscoverySettingsUpdatedEvent returned error: %v", err)
+	}
+	if len(feedCache.deletedSettings) != 1 || feedCache.deletedSettings[0] != userID {
+		t.Fatalf("expected discovery settings cache invalidation for %s, got %#v", userID, feedCache.deletedSettings)
+	}
+	if len(feedCache.deletedHomes) != 1 || feedCache.deletedHomes[0] != userID {
+		t.Fatalf("expected discover home cache invalidation for %s, got %#v", userID, feedCache.deletedHomes)
+	}
+	if len(feedCache.deletedSections) != 1 || feedCache.deletedSections[0] != userID {
+		t.Fatalf("expected discover section cache invalidation for %s, got %#v", userID, feedCache.deletedSections)
+	}
+	expected := map[string]bool{
+		models.FeedTypeFYP + ":":       true,
+		models.FeedTypeFollowing + ":": true,
+	}
+	if len(feedCache.invalidations) != len(expected) {
+		t.Fatalf("expected personalized feed invalidations, got %v", feedCache.invalidations)
+	}
+	for _, invalidation := range feedCache.invalidations {
+		if !expected[invalidation] {
+			t.Fatalf("unexpected invalidation %q", invalidation)
+		}
 	}
 }
 

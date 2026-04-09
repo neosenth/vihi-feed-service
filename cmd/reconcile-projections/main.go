@@ -54,6 +54,7 @@ func main() {
 		nil,
 		nil,
 		feedCfg,
+		nil,
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
