@@ -568,17 +568,19 @@ func (s *FeedService) loadForYouCandidates(
 	ctx context.Context,
 	userID uuid.UUID,
 	rankingLoc *models.Location,
+	settings models.FeedDiscoverySettings,
 	candidateLimit int,
 ) ([]models.FeedContent, error) {
 	candidateIDs := make([]string, 0, candidateLimit)
 	seen := make(map[string]struct{}, candidateLimit)
+	seedRadiusKm := s.candidateSeedRadiusKm(settings)
 
 	if rankingLoc != nil && s.gigClient != nil {
 		priorityGigs, err := s.gigClient.ListPriorityGigCandidates(
 			ctx,
 			rankingLoc.Latitude,
 			rankingLoc.Longitude,
-			s.config.DefaultNearbyRadiusKm,
+			seedRadiusKm,
 			priorityCandidateSeedLimit(candidateLimit),
 		)
 		if err != nil {
@@ -593,7 +595,7 @@ func (s *FeedService) loadForYouCandidates(
 			ctx,
 			rankingLoc.Latitude,
 			rankingLoc.Longitude,
-			s.config.DefaultNearbyRadiusKm,
+			seedRadiusKm,
 			candidateLimit,
 		)
 		if err != nil {
@@ -665,6 +667,22 @@ func priorityCandidateSeedLimit(candidateLimit int) int32 {
 		return 50
 	}
 	return int32(candidateLimit)
+}
+
+func (s *FeedService) candidateSeedRadiusKm(
+	settings models.FeedDiscoverySettings,
+) float64 {
+	radiusKm := s.config.DefaultNearbyRadiusKm
+	if settings.GigRadiusKm > 0 {
+		radiusKm = float64(settings.GigRadiusKm)
+	}
+	if s.config.MaxNearbyRadiusKm > 0 && radiusKm > s.config.MaxNearbyRadiusKm {
+		radiusKm = s.config.MaxNearbyRadiusKm
+	}
+	if radiusKm <= 0 {
+		return float64(defaultGigRadiusKm)
+	}
+	return radiusKm
 }
 
 func sortByMLTotal(items []models.FeedContent) {

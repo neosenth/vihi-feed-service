@@ -289,7 +289,13 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		seenContentIDs, _ = s.feedRepo.GetRecentSeenHeroMediaAssetIDs(ctx, userID, 500)
 	}
 
-	candidates, err := s.loadForYouCandidates(ctx, userID, rankingLoc, fypCandidatePoolTarget)
+	candidates, err := s.loadForYouCandidates(
+		ctx,
+		userID,
+		rankingLoc,
+		settings,
+		fypCandidatePoolTarget,
+	)
 	if err != nil {
 		outcome = "error"
 		return nil, 0, err
@@ -1138,7 +1144,12 @@ func (s *FeedService) loadDiscoverCandidates(
 	settings models.FeedDiscoverySettings,
 	candidateLimit int,
 ) ([]models.FeedContent, error) {
-	candidateIDs, err := s.collectDiscoverCandidateIDs(ctx, rankingLoc, candidateLimit)
+	candidateIDs, err := s.collectDiscoverCandidateIDs(
+		ctx,
+		rankingLoc,
+		settings,
+		candidateLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1154,8 +1165,14 @@ func (s *FeedService) loadDiscoverCandidates(
 	return s.applyGigRadiusPolicy(candidates, settings, rankingLoc), nil
 }
 
-func (s *FeedService) collectDiscoverCandidateIDs(ctx context.Context, rankingLoc *models.Location, limit int) ([]string, error) {
+func (s *FeedService) collectDiscoverCandidateIDs(
+	ctx context.Context,
+	rankingLoc *models.Location,
+	settings models.FeedDiscoverySettings,
+	limit int,
+) ([]string, error) {
 	limit = maxInt(limit, 1)
+	seedRadiusKm := s.candidateSeedRadiusKm(settings)
 	orderedIDs := make([]string, 0, limit*3)
 	seen := make(map[string]struct{}, limit*3)
 
@@ -1164,7 +1181,7 @@ func (s *FeedService) collectDiscoverCandidateIDs(ctx context.Context, rankingLo
 			ctx,
 			rankingLoc.Latitude,
 			rankingLoc.Longitude,
-			s.config.DefaultNearbyRadiusKm,
+			seedRadiusKm,
 			priorityCandidateSeedLimit(limit),
 		)
 		if err != nil {
@@ -1175,7 +1192,13 @@ func (s *FeedService) collectDiscoverCandidateIDs(ctx context.Context, rankingLo
 	}
 
 	if s.contentScoreRepo != nil && rankingLoc != nil {
-		scores, err := s.contentScoreRepo.GetNearbyContents(ctx, rankingLoc.Latitude, rankingLoc.Longitude, s.config.DefaultNearbyRadiusKm, limit)
+		scores, err := s.contentScoreRepo.GetNearbyContents(
+			ctx,
+			rankingLoc.Latitude,
+			rankingLoc.Longitude,
+			seedRadiusKm,
+			limit,
+		)
 		if err != nil {
 			log.Printf("Discover: failed to get nearby candidates: %v", err)
 		} else {
