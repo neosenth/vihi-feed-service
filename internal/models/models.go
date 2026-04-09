@@ -230,7 +230,6 @@ type FeedContent struct {
 type GigSummary struct {
 	GigID          string
 	Title          string
-	Tags           []string
 	EstimatedPrice int64
 	AcceptedPrice  int64
 	Currency       string
@@ -238,7 +237,6 @@ type GigSummary struct {
 	QuoteCount     int32
 	GigType        string
 	LocationName   string
-	Deadline       int64
 	Urgency        string
 	HasQuote       bool
 	MyQuoteID      string

@@ -1272,7 +1272,7 @@ func buildNearbyDiscoverSection(candidates []models.FeedContent, seen map[string
 
 	items := make([]models.FeedContent, 0, len(candidates))
 	for _, candidate := range candidates {
-		if normalizedGigType(candidate.GigSummary) != gigTypeOnSite {
+		if normalizedGigType(candidate.GigSummary) != gigTypeOnsite {
 			continue
 		}
 		if candidate.Location == nil || candidate.DistanceKm > maxDistanceKm {
@@ -1534,38 +1534,24 @@ func (s *FeedService) GetGigPostedFeed(ctx context.Context, creatorID, requestin
 	return out, total, nil
 }
 
-// GetGigDoneFeed returns FeedContents for gigs completed by userID as worker (Gigs Done tab).
+// GetGigDoneFeed returns FeedContents for gigs completed by userID as the hired pro on someone else's gig (Gigs Done tab).
 func (s *FeedService) GetGigDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
 	if s.gigClient == nil {
 		return nil, 0, errutil.ErrInternal
 	}
-	orders, total, err := s.gigClient.ListMyOrders(ctx, userID, statusFilter, page, pageSize)
+	gigs, total, err := s.gigClient.ListCompletedGigsAsPro(ctx, userID, page, pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(orders) == 0 {
+	if len(gigs) == 0 {
 		return nil, total, nil
 	}
-	gigIDs := make([]string, 0, len(orders))
-	for _, o := range orders {
-		if o != nil && o.GigId != "" {
-			gigIDs = append(gigIDs, o.GigId)
-		}
-	}
-	if len(gigIDs) == 0 {
-		return nil, total, nil
-	}
-	gigsMap, err := s.gigClient.BatchGetGigsByGigIds(ctx, gigIDs)
-	if err != nil {
-		return nil, 0, err
-	}
-	contentIDs := make([]string, 0, len(gigIDs))
-	for _, gigID := range gigIDs {
-		j := gigsMap[gigID]
-		if j == nil || j.ContentId == "" {
+	contentIDs := make([]string, 0, len(gigs))
+	for _, gig := range gigs {
+		if gig == nil || gig.ContentId == "" {
 			continue
 		}
-		contentIDs = append(contentIDs, j.ContentId)
+		contentIDs = append(contentIDs, gig.ContentId)
 	}
 	if len(contentIDs) == 0 {
 		return nil, total, nil
@@ -1575,6 +1561,7 @@ func (s *FeedService) GetGigDoneFeed(ctx context.Context, userID, requestingUser
 	if err != nil {
 		return nil, 0, err
 	}
+	out = filterPlayablePublicFeedContents(out)
 	return out, total, nil
 }
 
@@ -2150,15 +2137,15 @@ func (s *FeedService) enrichWithGigSummary(ctx context.Context, userID uuid.UUID
 	if len(gigs) == 0 {
 		return
 	}
-	gigIDs := make([]string, 0, len(gigs))
+	openGigIDs := make([]string, 0, len(gigs))
 	for _, gig := range gigs {
-		if gig != nil && gig.Id != "" {
-			gigIDs = append(gigIDs, gig.Id)
+		if gig != nil && gig.Id != "" && gig.Status == gigv1.GigStatus_GIG_STATUS_OPEN {
+			openGigIDs = append(openGigIDs, gig.Id)
 		}
 	}
 	quoteStates := map[string]*gigv1.QuoteStateByGig{}
-	if userID != uuid.Nil && len(gigIDs) > 0 {
-		states, err := s.gigClient.BatchGetQuoteStatesByQuoter(ctx, gigIDs, userID.String())
+	if userID != uuid.Nil && len(openGigIDs) > 0 {
+		states, err := s.gigClient.BatchGetQuoteStatesByQuoter(ctx, openGigIDs, userID.String())
 		if err != nil {
 			log.Printf("Feed: failed to get quote states: %v", err)
 		} else {
@@ -2182,6 +2169,23 @@ func (s *FeedService) enrichWithGigSummary(ctx context.Context, userID uuid.UUID
 	}
 }
 
+func filterPlayablePublicFeedContents(items []models.FeedContent) []models.FeedContent {
+	if len(items) == 0 {
+		return items
+	}
+	filtered := make([]models.FeedContent, 0, len(items))
+	for _, item := range items {
+		if item.VisibilityState != "public" {
+			continue
+		}
+		if item.HeroMediaSummary == nil || strings.TrimSpace(item.HeroMediaSummary.HlsUrl) == "" {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
 // gigProtoToSummary converts a gig proto to feed model GigSummary.
 func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
 	if gig == nil {
@@ -2190,19 +2194,17 @@ func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
 	s := &models.GigSummary{
 		GigID:          gig.Id,
 		Title:          gig.Title,
-		Tags:           gig.Tags,
 		EstimatedPrice: gig.EstimatedPrice,
 		AcceptedPrice:  gig.AcceptedPrice,
 		Currency:       gig.Currency,
 		QuoteCount:     gig.TotalQuoteCount,
 		LocationName:   gig.LocationName,
-		Deadline:       gig.Deadline,
 	}
 	if gig.Status != gigv1.GigStatus_GIG_STATUS_UNSPECIFIED {
 		s.GigStatus = gig.Status.String()
 	}
 	if gig.GigType != gigv1.GigType_GIG_TYPE_UNSPECIFIED {
-		s.GigType = gig.GigType.String()
+		s.GigType = gigTypeString(gig.GigType)
 	}
 	if gig.Urgency != gigv1.GigUrgency_GIG_URGENCY_UNSPECIFIED {
 		s.Urgency = gigUrgencyString(gig.Urgency)
@@ -2930,7 +2932,7 @@ func (s *FeedService) applyGigRadiusPolicy(
 		case gigTypeRemote, gigTypeHybrid:
 			bypassCount++
 			result = append(result, video)
-		case gigTypeOnSite:
+		case gigTypeOnsite:
 			if viewerLoc == nil {
 				suppressedNoFreshLocation++
 				continue
@@ -2962,16 +2964,16 @@ func (s *FeedService) applyGigRadiusPolicy(
 }
 
 const (
-	gigTypeOnSite = "GIG_TYPE_ON_SITE"
-	gigTypeRemote = "GIG_TYPE_REMOTE"
-	gigTypeHybrid = "GIG_TYPE_HYBRID"
+	gigTypeOnsite = "onsite"
+	gigTypeRemote = "remote"
+	gigTypeHybrid = "hybrid"
 )
 
 func normalizedGigType(gig *models.GigSummary) string {
 	if gig == nil {
 		return ""
 	}
-	return strings.TrimSpace(strings.ToUpper(gig.GigType))
+	return strings.TrimSpace(strings.ToLower(gig.GigType))
 }
 
 func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedContent, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedContent {
@@ -3093,6 +3095,19 @@ func gigUrgencyString(value gigv1.GigUrgency) string {
 		return "high_priority"
 	case gigv1.GigUrgency_GIG_URGENCY_URGENT:
 		return "urgent"
+	default:
+		return ""
+	}
+}
+
+func gigTypeString(value gigv1.GigType) string {
+	switch value {
+	case gigv1.GigType_GIG_TYPE_ONSITE:
+		return gigTypeOnsite
+	case gigv1.GigType_GIG_TYPE_REMOTE:
+		return gigTypeRemote
+	case gigv1.GigType_GIG_TYPE_HYBRID:
+		return gigTypeHybrid
 	default:
 		return ""
 	}

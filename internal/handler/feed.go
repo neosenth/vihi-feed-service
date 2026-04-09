@@ -291,7 +291,7 @@ func (h *FeedHandler) GetGigPostedFeed(ctx context.Context, req *connect.Request
 	}), nil
 }
 
-// GetGigDoneFeed returns videos for gigs completed by user_id as worker (Gigs Done tab).
+// GetGigDoneFeed returns videos for gigs completed by user_id as the hired pro on someone else's gig (Gigs Done tab).
 func (h *FeedHandler) GetGigDoneFeed(ctx context.Context, req *connect.Request[feedv1.GetGigDoneFeedRequest]) (*connect.Response[feedv1.GetGigDoneFeedResponse], error) {
 	requestingUserID := middleware.MustGetUserID(ctx)
 	if requestingUserID == uuid.Nil {
@@ -771,15 +771,13 @@ func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 	return &feedv1.GigSummary{
 		GigId:          j.GigID,
 		Title:          j.Title,
-		Tags:           j.Tags,
 		EstimatedPrice: j.EstimatedPrice,
 		AcceptedPrice:  j.AcceptedPrice,
 		Currency:       j.Currency,
 		GigStatus:      j.GigStatus,
 		QuoteCount:     j.QuoteCount,
-		GigType:        j.GigType,
+		GigType:        protoGigType(j.GigType),
 		LocationName:   j.LocationName,
-		Deadline:       j.Deadline,
 		Urgency:        protoGigUrgency(j.Urgency),
 		HasQuote:       j.HasQuote,
 		MyQuoteId:      j.MyQuoteID,
@@ -787,8 +785,21 @@ func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 	}
 }
 
+func protoGigType(value string) gigv1.GigType {
+	switch strings.TrimSpace(strings.ToLower(value)) {
+	case "onsite":
+		return gigv1.GigType_GIG_TYPE_ONSITE
+	case "remote":
+		return gigv1.GigType_GIG_TYPE_REMOTE
+	case "hybrid":
+		return gigv1.GigType_GIG_TYPE_HYBRID
+	default:
+		return gigv1.GigType_GIG_TYPE_UNSPECIFIED
+	}
+}
+
 func protoGigUrgency(value string) gigv1.GigUrgency {
-	switch strings.TrimSpace(value) {
+	switch strings.TrimSpace(strings.ToLower(value)) {
 	case "regular":
 		return gigv1.GigUrgency_GIG_URGENCY_REGULAR
 	case "high_priority":

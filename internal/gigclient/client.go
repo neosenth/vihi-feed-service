@@ -116,6 +116,31 @@ func (c *Client) ListMyPostedGigs(ctx context.Context, userID uuid.UUID, statusF
 	return resp.Msg.Gigs, total, nil
 }
 
+// ListCompletedGigsAsPro returns gigs completed by the user as the hired pro (internal). For GetGigDoneFeed.
+func (c *Client) ListCompletedGigsAsPro(ctx context.Context, userID uuid.UUID, page, pageSize int) ([]*gigv1.Gig, int64, error) {
+	req := &gigv1.ListCompletedGigsAsProRequest{
+		UserId: userID.String(),
+		Pagination: &commonv1.PaginationRequest{
+			Page:     int32(page),
+			PageSize: int32(pageSize),
+		},
+	}
+	connectReq := connect.NewRequest(req)
+	connectReq.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.ListCompletedGigsAsPro(ctx, connectReq)
+	if err != nil {
+		return nil, 0, fmt.Errorf("InternalGigService ListCompletedGigsAsPro: %w", err)
+	}
+	if resp.Msg == nil {
+		return nil, 0, nil
+	}
+	total := int64(0)
+	if resp.Msg.Pagination != nil {
+		total = resp.Msg.Pagination.TotalItems
+	}
+	return resp.Msg.Gigs, total, nil
+}
+
 // ListMyOrders returns orders for the user (internal). For GetGigDoneFeed.
 func (c *Client) ListMyOrders(ctx context.Context, userID uuid.UUID, statusFilter string, page, pageSize int) ([]*gigv1.GigOrder, int64, error) {
 	req := &gigv1.ListMyOrdersInternalRequest{

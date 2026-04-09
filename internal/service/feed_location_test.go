@@ -327,14 +327,14 @@ func TestApplyGigRadiusPolicy_FiltersOnlyOutOfRadiusOnSiteGigs(t *testing.T) {
 		{
 			ContentID:   "onsite-near",
 			Location:    &models.Location{Latitude: 12.9720, Longitude: 77.5946},
-			GigSummary:  &models.GigSummary{GigType: gigTypeOnSite},
+			GigSummary:  &models.GigSummary{GigType: gigTypeOnsite},
 			DistanceKm:  1,
 			ContentType: "gig_post",
 		},
 		{
 			ContentID:   "onsite-far",
 			Location:    &models.Location{Latitude: 13.2716, Longitude: 77.5946},
-			GigSummary:  &models.GigSummary{GigType: gigTypeOnSite},
+			GigSummary:  &models.GigSummary{GigType: gigTypeOnsite},
 			DistanceKm:  33,
 			ContentType: "gig_post",
 		},
@@ -372,7 +372,7 @@ func TestApplyGigRadiusPolicy_FiltersOnlyOutOfRadiusOnSiteGigs(t *testing.T) {
 func TestApplyGigRadiusPolicy_SuppressesOnSiteWithoutFreshViewerLocation(t *testing.T) {
 	svc := &FeedService{}
 	candidates := []models.FeedContent{
-		{ContentID: "onsite", GigSummary: &models.GigSummary{GigType: gigTypeOnSite}},
+		{ContentID: "onsite", GigSummary: &models.GigSummary{GigType: gigTypeOnsite}},
 		{ContentID: "remote", GigSummary: &models.GigSummary{GigType: gigTypeRemote}},
 		{ContentID: "normal"},
 	}
