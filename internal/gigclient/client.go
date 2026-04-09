@@ -50,6 +50,24 @@ func (c *Client) BatchGetGigsByContentIds(ctx context.Context, contentIDs []stri
 	return resp.Msg.Gigs, nil
 }
 
+func (c *Client) ListPriorityGigCandidates(ctx context.Context, viewerLat, viewerLng, radiusKm float64, limit int32) ([]*gigv1.Gig, error) {
+	req := connect.NewRequest(&gigv1.ListPriorityGigCandidatesRequest{
+		ViewerLat: viewerLat,
+		ViewerLng: viewerLng,
+		RadiusKm:  radiusKm,
+		Limit:     limit,
+	})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.ListPriorityGigCandidates(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalGigService ListPriorityGigCandidates: %w", err)
+	}
+	if resp.Msg == nil {
+		return nil, nil
+	}
+	return resp.Msg.Gigs, nil
+}
+
 // BatchGetQuoteStatesByQuoter returns quote state keyed by gig_id for a quoter.
 func (c *Client) BatchGetQuoteStatesByQuoter(ctx context.Context, gigIDs []string, quoterID string) (map[string]*gigv1.QuoteStateByGig, error) {
 	if len(gigIDs) == 0 || quoterID == "" {

@@ -1159,6 +1159,21 @@ func (s *FeedService) collectDiscoverCandidateIDs(ctx context.Context, rankingLo
 	orderedIDs := make([]string, 0, limit*3)
 	seen := make(map[string]struct{}, limit*3)
 
+	if s.gigClient != nil && rankingLoc != nil {
+		priorityGigs, err := s.gigClient.ListPriorityGigCandidates(
+			ctx,
+			rankingLoc.Latitude,
+			rankingLoc.Longitude,
+			s.config.DefaultNearbyRadiusKm,
+			priorityCandidateSeedLimit(limit),
+		)
+		if err != nil {
+			log.Printf("Discover: failed to load priority gig candidates: %v", err)
+		} else {
+			appendGigCandidateIDs(&orderedIDs, seen, priorityGigs)
+		}
+	}
+
 	if s.contentScoreRepo != nil && rankingLoc != nil {
 		scores, err := s.contentScoreRepo.GetNearbyContents(ctx, rankingLoc.Latitude, rankingLoc.Longitude, s.config.DefaultNearbyRadiusKm, limit)
 		if err != nil {
@@ -1195,7 +1210,7 @@ func buildUrgentDiscoverSection(candidates []models.FeedContent, seen map[string
 		if candidate.GigSummary == nil || !strings.EqualFold(candidate.ContentType, "gig_post") {
 			continue
 		}
-		if strings.TrimSpace(candidate.GigSummary.Urgency) != "GIG_URGENCY_URGENT" {
+		if strings.TrimSpace(candidate.GigSummary.Urgency) != "urgent" {
 			continue
 		}
 		if seen != nil {
@@ -1868,7 +1883,7 @@ func contentGigToSummary(gig *contentv1.GigExtensionSummary) *models.GigSummary 
 		GigStatus:      gig.GetGigStatus(),
 		QuoteCount:     gig.GetQuoteCount(),
 		LocationName:   gig.GetLocationName(),
-		Urgency:        gig.GetUrgency(),
+		Urgency:        gigUrgencyString(gig.GetUrgency()),
 	}
 }
 
@@ -2167,7 +2182,7 @@ func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
 		s.GigType = gig.GigType.String()
 	}
 	if gig.Urgency != gigv1.GigUrgency_GIG_URGENCY_UNSPECIFIED {
-		s.Urgency = gig.Urgency.String()
+		s.Urgency = gigUrgencyString(gig.Urgency)
 	}
 	return s
 }
@@ -2938,8 +2953,17 @@ func normalizedGigType(gig *models.GigSummary) string {
 
 func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedContent, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedContent {
 	// Simple scoring for now - will be replaced with ML service
+	hashtagAffinities := parseAffinityMap(profile, func(p *models.UserEngagementProfile) []byte {
+		return p.HashtagAffinities
+	})
+	creatorAffinities := parseAffinityMap(profile, func(p *models.UserEngagementProfile) []byte {
+		return p.CreatorAffinities
+	})
+
 	for i := range videos {
 		score := 0.0
+		locationComponent := 0.0
+		affinityScore := 0.0
 
 		// Engagement score
 		if videos[i].ViewCount > 0 {
@@ -2954,8 +2978,8 @@ func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedCon
 				dist = haversineDistance(loc.Latitude, loc.Longitude, videos[i].Location.Latitude, videos[i].Location.Longitude)
 				videos[i].DistanceKm = dist
 			}
-			locScore := locationScore(dist)
-			score += locScore * s.config.LocationWeight * 100
+			locationComponent = locationScore(dist)
+			score += locationComponent * s.config.LocationWeight * 100
 		}
 
 		// Recency score
@@ -2964,20 +2988,28 @@ func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedCon
 		score += recencyScore * s.config.RecencyWeight * 100
 
 		// Affinity score
-		if profile != nil && len(videos[i].Hashtags) > 0 {
-			var hashtagAffinities map[string]float64
-			if err := json.Unmarshal(profile.HashtagAffinities, &hashtagAffinities); err == nil {
-				affinitySum := 0.0
-				for _, tag := range videos[i].Hashtags {
-					if weight, ok := hashtagAffinities[tag]; ok {
-						affinitySum += weight
-					}
+		if len(videos[i].Hashtags) > 0 {
+			affinitySum := 0.0
+			for _, tag := range videos[i].Hashtags {
+				if weight, ok := hashtagAffinities[tag]; ok {
+					affinitySum += weight
 				}
-				// Normalize affinity score based on number of matched tags (simplified)
-				if len(videos[i].Hashtags) > 0 {
-					affinityScore := math.Min(affinitySum, 1.0) // Cap at 1.0
-					score += affinityScore * s.config.AffinityWeight * 100
+			}
+			affinityScore = math.Min(affinitySum, 1.0)
+			score += affinityScore * s.config.AffinityWeight * 100
+		}
+
+		if videos[i].GigSummary != nil {
+			urgencyScore := gigUrgencyScore(videos[i].GigSummary.Urgency)
+			if urgencyScore > 0 {
+				creatorAffinityScore := 0.0
+				if weight, ok := creatorAffinities[videos[i].CreatorID.String()]; ok {
+					creatorAffinityScore = clamp01(weight)
 				}
+				preferenceScore := math.Max(affinityScore, creatorAffinityScore)
+				relevanceGate := 0.6*locationComponent + 0.4*preferenceScore
+				priorityBoost := 100 * 0.20 * urgencyScore * relevanceGate
+				score += priorityBoost
 			}
 		}
 
@@ -3028,6 +3060,49 @@ func locationScore(distanceKm float64) float64 {
 		return 0.4
 	}
 	return 0.1
+}
+
+func gigUrgencyString(value gigv1.GigUrgency) string {
+	switch value {
+	case gigv1.GigUrgency_GIG_URGENCY_REGULAR:
+		return "regular"
+	case gigv1.GigUrgency_GIG_URGENCY_HIGH_PRIORITY:
+		return "high_priority"
+	case gigv1.GigUrgency_GIG_URGENCY_URGENT:
+		return "urgent"
+	default:
+		return ""
+	}
+}
+
+func gigUrgencyScore(value string) float64 {
+	switch strings.TrimSpace(value) {
+	case "high_priority":
+		return 0.65
+	case "urgent":
+		return 1.0
+	default:
+		return 0.0
+	}
+}
+
+func parseAffinityMap(profile *models.UserEngagementProfile, selector func(*models.UserEngagementProfile) []byte) map[string]float64 {
+	if profile == nil {
+		return map[string]float64{}
+	}
+	raw := selector(profile)
+	if len(raw) == 0 {
+		return map[string]float64{}
+	}
+	out := make(map[string]float64)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]float64{}
+	}
+	return out
+}
+
+func clamp01(value float64) float64 {
+	return math.Max(0.0, math.Min(1.0, value))
 }
 
 func (s *FeedService) ResolveEffectiveViewerLocation(ctx context.Context, userID uuid.UUID, requestLoc *models.Location) (*ResolvedViewerLocation, error) {

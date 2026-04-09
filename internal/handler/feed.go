@@ -14,6 +14,7 @@ import (
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
+	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	"github.com/google/uuid"
 )
 
@@ -779,10 +780,23 @@ func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 		GigType:        j.GigType,
 		LocationName:   j.LocationName,
 		Deadline:       j.Deadline,
-		Urgency:        j.Urgency,
+		Urgency:        protoGigUrgency(j.Urgency),
 		HasQuote:       j.HasQuote,
 		MyQuoteId:      j.MyQuoteID,
 		CanQuote:       j.CanQuote,
+	}
+}
+
+func protoGigUrgency(value string) gigv1.GigUrgency {
+	switch strings.TrimSpace(value) {
+	case "regular":
+		return gigv1.GigUrgency_GIG_URGENCY_REGULAR
+	case "high_priority":
+		return gigv1.GigUrgency_GIG_URGENCY_HIGH_PRIORITY
+	case "urgent":
+		return gigv1.GigUrgency_GIG_URGENCY_URGENT
+	default:
+		return gigv1.GigUrgency_GIG_URGENCY_UNSPECIFIED
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/observability"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	"github.com/google/uuid"
 )
 
@@ -572,6 +573,21 @@ func (s *FeedService) loadForYouCandidates(
 	candidateIDs := make([]string, 0, candidateLimit)
 	seen := make(map[string]struct{}, candidateLimit)
 
+	if rankingLoc != nil && s.gigClient != nil {
+		priorityGigs, err := s.gigClient.ListPriorityGigCandidates(
+			ctx,
+			rankingLoc.Latitude,
+			rankingLoc.Longitude,
+			s.config.DefaultNearbyRadiusKm,
+			priorityCandidateSeedLimit(candidateLimit),
+		)
+		if err != nil {
+			log.Printf("FYP: failed to load priority gig candidates: %v", err)
+		} else {
+			appendGigCandidateIDs(&candidateIDs, seen, priorityGigs)
+		}
+	}
+
 	if rankingLoc != nil && s.contentScoreRepo != nil {
 		scores, err := s.contentScoreRepo.GetNearbyContents(
 			ctx,
@@ -633,6 +649,22 @@ func (s *FeedService) loadForYouCandidates(
 	}
 	requester := &userID
 	return s.batchGetFeedContentsByContentIDs(ctx, candidateIDs, requester)
+}
+
+func appendGigCandidateIDs(target *[]string, seen map[string]struct{}, gigs []*gigv1.Gig) {
+	for _, gig := range gigs {
+		if gig == nil {
+			continue
+		}
+		appendUniqueCandidateID(target, seen, strings.TrimSpace(gig.GetContentId()))
+	}
+}
+
+func priorityCandidateSeedLimit(candidateLimit int) int32 {
+	if candidateLimit <= 0 || candidateLimit > 50 {
+		return 50
+	}
+	return int32(candidateLimit)
 }
 
 func sortByMLTotal(items []models.FeedContent) {
