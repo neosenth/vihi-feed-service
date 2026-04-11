@@ -30,6 +30,20 @@ type RecommendationResponse struct {
 	UsedFallbackFeatures bool
 }
 
+type NotificationRecipientRequest struct {
+	ContentID      string
+	CreatorID      string
+	Surface        feedv1.NotificationRankingSurface
+	Limit          int32
+	ExcludeUserIDs []string
+}
+
+type NotificationRecipientResponse struct {
+	Recipients           []*feedv1.ScoredNotificationRecipient
+	ModelVersion         string
+	UsedFallbackFeatures bool
+}
+
 // Client is the client for the Feed ML service
 type Client struct {
 	client  feedv1connect.FeedMLServiceClient
@@ -85,6 +99,37 @@ func (c *Client) GetRecommendations(ctx context.Context, request RecommendationR
 
 	return &RecommendationResponse{
 		Contents:             resp.Msg.GetContents(),
+		ModelVersion:         resp.Msg.GetModelVersion(),
+		UsedFallbackFeatures: resp.Msg.GetUsedFallbackFeatures(),
+	}, nil
+}
+
+// RankNotificationRecipients calls the ML service to get personalized recipients for one content item.
+func (c *Client) RankNotificationRecipients(ctx context.Context, request NotificationRecipientRequest) (*NotificationRecipientResponse, error) {
+	if c == nil {
+		return nil, nil
+	}
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+
+	req := connect.NewRequest(&feedv1.RankNotificationRecipientsRequest{
+		ContentId:      request.ContentID,
+		CreatorId:      request.CreatorID,
+		Surface:        request.Surface,
+		Limit:          request.Limit,
+		ExcludeUserIds: request.ExcludeUserIDs,
+	})
+
+	resp, err := c.client.RankNotificationRecipients(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	return &NotificationRecipientResponse{
+		Recipients:           resp.Msg.GetRecipients(),
 		ModelVersion:         resp.Msg.GetModelVersion(),
 		UsedFallbackFeatures: resp.Msg.GetUsedFallbackFeatures(),
 	}, nil

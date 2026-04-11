@@ -12,9 +12,11 @@ import (
 )
 
 type fakeMLRecommendationsClient struct {
-	requests  []mlclient.RecommendationRequest
-	responses []*mlclient.RecommendationResponse
-	err       error
+	requests              []mlclient.RecommendationRequest
+	notificationRequests  []mlclient.NotificationRecipientRequest
+	responses             []*mlclient.RecommendationResponse
+	notificationResponses []*mlclient.NotificationRecipientResponse
+	err                   error
 }
 
 func (f *fakeMLRecommendationsClient) GetRecommendations(_ context.Context, request mlclient.RecommendationRequest) (*mlclient.RecommendationResponse, error) {
@@ -27,6 +29,19 @@ func (f *fakeMLRecommendationsClient) GetRecommendations(_ context.Context, requ
 	}
 	resp := f.responses[0]
 	f.responses = f.responses[1:]
+	return resp, nil
+}
+
+func (f *fakeMLRecommendationsClient) RankNotificationRecipients(_ context.Context, request mlclient.NotificationRecipientRequest) (*mlclient.NotificationRecipientResponse, error) {
+	f.notificationRequests = append(f.notificationRequests, request)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if len(f.notificationResponses) == 0 {
+		return &mlclient.NotificationRecipientResponse{}, nil
+	}
+	resp := f.notificationResponses[0]
+	f.notificationResponses = f.notificationResponses[1:]
 	return resp, nil
 }
 

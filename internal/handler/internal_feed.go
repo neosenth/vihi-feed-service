@@ -73,3 +73,29 @@ func (h *InternalFeedServiceHandler) GetSharePreview(ctx context.Context, req *c
 		Gig:              gigSummaryToProto(out.Gig),
 	}), nil
 }
+
+// GetNotificationRecipientsForContent returns hard-policy-filtered recipients for a newly published content item.
+func (h *InternalFeedServiceHandler) GetNotificationRecipientsForContent(
+	ctx context.Context,
+	req *connect.Request[feedv1.GetNotificationRecipientsForContentRequest],
+) (*connect.Response[feedv1.GetNotificationRecipientsForContentResponse], error) {
+	contentID := req.Msg.GetContentId()
+	if contentID == "" {
+		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
+	}
+	out, err := h.feedService.GetNotificationRecipientsForContent(
+		ctx,
+		contentID,
+		int(req.Msg.GetFollowingLimit()),
+		int(req.Msg.GetInterestLimit()),
+		int(req.Msg.GetTotalLimit()),
+	)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetNotificationRecipientsForContentResponse{
+		Recipients:           out.Recipients,
+		ModelVersion:         out.ModelVersion,
+		UsedFallbackFeatures: out.UsedFallbackFeatures,
+	}), nil
+}

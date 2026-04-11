@@ -93,6 +93,7 @@ type feedCache interface {
 
 type mlRecommendationsClient interface {
 	GetRecommendations(ctx context.Context, request mlclient.RecommendationRequest) (*mlclient.RecommendationResponse, error)
+	RankNotificationRecipients(ctx context.Context, request mlclient.NotificationRecipientRequest) (*mlclient.NotificationRecipientResponse, error)
 }
 
 type viewerLocationSource string
