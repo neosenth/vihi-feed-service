@@ -173,7 +173,7 @@ func (c *Client) GetContentsByLocation(ctx context.Context, lat, lng, radiusKm f
 	return resp.Msg.GetItems(), total, nil
 }
 
-func (c *Client) SearchHashtags(ctx context.Context, query string, limit int32) ([]*contentv1.HashtagSummary, error) {
+func (c *Client) SearchHashtags(ctx context.Context, query string, limit int32) ([]*contentv1.HashtagSummary, int64, error) {
 	req := connect.NewRequest(&contentv1.SearchHashtagsRequest{
 		Query: query,
 		Limit: limit,
@@ -181,7 +181,11 @@ func (c *Client) SearchHashtags(ctx context.Context, query string, limit int32) 
 	req.Header().Set(serviceNameHeader, serviceName)
 	resp, err := c.client.SearchHashtags(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("InternalContentService SearchHashtags: %w", err)
+		return nil, 0, fmt.Errorf("InternalContentService SearchHashtags: %w", err)
 	}
-	return resp.Msg.GetHashtags(), nil
+	total := resp.Msg.GetTotalCount()
+	if total == 0 {
+		total = int64(len(resp.Msg.GetHashtags()))
+	}
+	return resp.Msg.GetHashtags(), total, nil
 }

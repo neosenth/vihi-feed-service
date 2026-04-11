@@ -387,7 +387,7 @@ func (h *FeedHandler) SearchHashtags(ctx context.Context, req *connect.Request[f
 	if limit > 100 {
 		limit = 100
 	}
-	hashtags, err := h.feedService.SearchHashtags(ctx, req.Msg.Query, limit)
+	hashtags, total, err := h.feedService.SearchHashtags(ctx, req.Msg.Query, limit)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -403,7 +403,10 @@ func (h *FeedHandler) SearchHashtags(ctx context.Context, req *connect.Request[f
 			UseCount: ht.UseCount,
 		})
 	}
-	return connect.NewResponse(&feedv1.SearchHashtagsResponse{Hashtags: out}), nil
+	return connect.NewResponse(&feedv1.SearchHashtagsResponse{
+		Hashtags:   out,
+		TotalCount: total,
+	}), nil
 }
 
 // UpdateLocation updates user's current location

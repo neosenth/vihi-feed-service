@@ -1566,9 +1566,9 @@ func (s *FeedService) GetGigDoneFeed(ctx context.Context, userID, requestingUser
 }
 
 // SearchHashtags returns hashtags matching the query from content-service.
-func (s *FeedService) SearchHashtags(ctx context.Context, query string, limit int32) ([]*contentv1.HashtagSummary, error) {
+func (s *FeedService) SearchHashtags(ctx context.Context, query string, limit int32) ([]*contentv1.HashtagSummary, int64, error) {
 	if s.contentClient == nil {
-		return nil, errutil.ErrInternal
+		return nil, 0, errutil.ErrInternal
 	}
 	return s.contentClient.SearchHashtags(ctx, query, limit)
 }
