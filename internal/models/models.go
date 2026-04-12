@@ -113,6 +113,11 @@ type HashtagSummary struct {
 	UseCount int64  `json:"use_count"`
 }
 
+type SearchQuerySummary struct {
+	Query    string `json:"query"`
+	UseCount int64  `json:"use_count"`
+}
+
 type DiscoverHomeNotice struct {
 	Type    string `json:"type"`
 	Title   string `json:"title"`
@@ -120,12 +125,13 @@ type DiscoverHomeNotice struct {
 }
 
 type DiscoverSection struct {
-	Type      string           `json:"type"`
-	Title     string           `json:"title"`
-	HasMore   bool             `json:"has_more"`
-	FeedItems []FeedContent    `json:"feed_items,omitempty"`
-	Creators  []CreatorSummary `json:"creators,omitempty"`
-	Hashtags  []HashtagSummary `json:"hashtags,omitempty"`
+	Type          string               `json:"type"`
+	Title         string               `json:"title"`
+	HasMore       bool                 `json:"has_more"`
+	FeedItems     []FeedContent        `json:"feed_items,omitempty"`
+	Creators      []CreatorSummary     `json:"creators,omitempty"`
+	Hashtags      []HashtagSummary     `json:"hashtags,omitempty"`
+	SearchQueries []SearchQuerySummary `json:"search_queries,omitempty"`
 }
 
 type DiscoverHome struct {
@@ -278,10 +284,12 @@ type HeroMediaSummary struct {
 
 // CreatorSummary represents compact creator info
 type CreatorSummary struct {
-	ID          uuid.UUID
-	Username    string
-	DisplayName string
-	AvatarURL   string
+	ID            uuid.UUID
+	Username      string
+	DisplayName   string
+	AvatarURL     string
+	IsFollowing   bool
+	FollowsViewer bool
 }
 
 // SoundInfo represents sound/music info
@@ -355,6 +363,7 @@ const (
 )
 
 const (
+	DiscoverSectionRecommended         = "recommended"
 	DiscoverSectionUrgentGigs          = "urgent_gigs"
 	DiscoverSectionNearbyGigs          = "nearby_gigs"
 	DiscoverSectionRemoteAndHybridGigs = "remote_and_hybrid_gigs"

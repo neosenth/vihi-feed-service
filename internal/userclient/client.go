@@ -25,6 +25,12 @@ type Client struct {
 	timeout time.Duration
 }
 
+type FollowRelationship struct {
+	UserID        uuid.UUID
+	IsFollowing   bool
+	FollowsViewer bool
+}
+
 // NewClient creates a client for InternalUserService at baseURL.
 func NewClient(baseURL string, timeout time.Duration) *Client {
 	if timeout <= 0 {
@@ -77,6 +83,54 @@ func (c *Client) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offs
 		total = int64(len(ids))
 	}
 	return ids, total, nil
+}
+
+func (c *Client) BatchGetFollowRelationships(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]FollowRelationship, error) {
+	result := make(map[uuid.UUID]FollowRelationship, len(targetIDs))
+	if viewerID == uuid.Nil || len(targetIDs) == 0 {
+		return result, nil
+	}
+	ids := make([]string, 0, len(targetIDs))
+	seen := make(map[string]bool, len(targetIDs))
+	for _, id := range targetIDs {
+		if id == uuid.Nil {
+			continue
+		}
+		key := id.String()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		ids = append(ids, key)
+		result[id] = FollowRelationship{UserID: id}
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	req := connect.NewRequest(&userv1.BatchGetFollowRelationshipsRequest{
+		ViewerId:      viewerID.String(),
+		TargetUserIds: ids,
+	})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.BatchGetFollowRelationships(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUserService BatchGetFollowRelationships: %w", err)
+	}
+	for _, entry := range resp.Msg.GetRelationships() {
+		if entry == nil || entry.GetUserId() == "" {
+			continue
+		}
+		id, parseErr := uuid.Parse(entry.GetUserId())
+		if parseErr != nil {
+			continue
+		}
+		result[id] = FollowRelationship{
+			UserID:        id,
+			IsFollowing:   entry.GetIsFollowing(),
+			FollowsViewer: entry.GetFollowsViewer(),
+		}
+	}
+	return result, nil
 }
 
 func (c *Client) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {

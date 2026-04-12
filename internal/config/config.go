@@ -23,6 +23,7 @@ type Config struct {
 	Content     ContentServiceConfig
 	User        UserServiceConfig
 	Gig         GigServiceConfig
+	Search      SearchServiceConfig
 }
 
 // UserServiceConfig holds InternalUserService connection (for GetFollowing - following feed).
@@ -46,6 +47,12 @@ type ContentServiceConfig struct {
 
 // GigServiceConfig holds InternalGigService connection (for BatchGetGigsByVideoIds / gig summary in feed).
 type GigServiceConfig struct {
+	ServiceURL string
+	Timeout    time.Duration
+}
+
+// SearchServiceConfig holds SearchService connection for discover metadata.
+type SearchServiceConfig struct {
 	ServiceURL string
 	Timeout    time.Duration
 }
@@ -296,6 +303,10 @@ func Load() (*Config, error) {
 		Gig: GigServiceConfig{
 			ServiceURL: getEnvOrDefault("GIG_SERVICE_URL", "http://localhost:8011"),
 			Timeout:    getEnvAsDurationOrDefault("GIG_SERVICE_TIMEOUT", 10*time.Second),
+		},
+		Search: SearchServiceConfig{
+			ServiceURL: getEnvOrDefault("SEARCH_SERVICE_URL", "http://localhost:8005"),
+			Timeout:    getEnvAsDurationOrDefault("SEARCH_SERVICE_TIMEOUT", 10*time.Second),
 		},
 	}
 

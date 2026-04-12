@@ -20,6 +20,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/observability"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/searchclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
@@ -40,6 +41,7 @@ type FeedService struct {
 	contentClient      *contentclient.Client
 	userClient         blockStatusResolver
 	gigClient          *gigclient.Client
+	searchClient       popularSearchSource
 	config             *config.FeedSettings
 	mlConfig           *config.FeedMLConfig
 	now                func() time.Time
@@ -64,6 +66,12 @@ type blockStatusResolver interface {
 	GetBlockedUserIDs(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 	GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.CreatorSummary, error)
 	GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error)
+	GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]uuid.UUID, int64, error)
+	BatchGetFollowRelationships(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]userclient.FollowRelationship, error)
+}
+
+type popularSearchSource interface {
+	GetPopularSearches(ctx context.Context, limit int32) (*searchclient.PopularSearchesResult, error)
 }
 
 type userLocationRepository interface {
@@ -113,6 +121,7 @@ const (
 	discoverySettingsCacheTTL             = 2 * time.Minute
 	discoverCacheTTL                      = 2 * time.Minute
 	defaultGigRadiusKm              int32 = 50
+	discoverDataVersion                   = "v2"
 )
 
 type ResolvedViewerLocation struct {
@@ -130,12 +139,15 @@ func defaultFeedDiscoverySettings() models.FeedDiscoverySettings {
 }
 
 const (
+	discoverRecommendedLimit    = 8
 	discoverUrgentLimit         = 10
 	discoverNearbyLimit         = 10
 	discoverRemoteHybridLimit   = 10
 	discoverVideosLimit         = 18
 	discoverPeopleLimit         = 12
 	discoverTopicsLimit         = 12
+	discoverTopicHashtagLimit   = 8
+	discoverTopicSearchesLimit  = 8
 	discoverMaxPageSize         = 50
 	discoverDefaultSectionSize  = 20
 	discoverCandidatePoolFactor = 3
@@ -143,7 +155,8 @@ const (
 
 func discoverHomeVariant(settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation, sectionPageSize int) string {
 	return fmt.Sprintf(
-		"nearby_only:%t:radius:%d:%s:page_size:%d",
+		"version:%s:nearby_only:%t:radius:%d:%s:page_size:%d",
+		discoverDataVersion,
 		settings.ShowOnlyNearbyGigs,
 		settings.GigRadiusKm,
 		viewerLocationBucket(resolvedLoc),
@@ -153,7 +166,8 @@ func discoverHomeVariant(settings models.FeedDiscoverySettings, resolvedLoc *Res
 
 func discoverSectionVariant(sectionType string, settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation, page, pageSize int) string {
 	return fmt.Sprintf(
-		"section:%s:nearby_only:%t:radius:%d:%s:page:%d:page_size:%d",
+		"version:%s:section:%s:nearby_only:%t:radius:%d:%s:page:%d:page_size:%d",
+		discoverDataVersion,
 		sectionType,
 		settings.ShowOnlyNearbyGigs,
 		settings.GigRadiusKm,
@@ -209,6 +223,7 @@ func NewFeedService(
 	contentClient *contentclient.Client,
 	userClient *userclient.Client,
 	gigClient *gigclient.Client,
+	searchClient *searchclient.Client,
 	cfg *config.FeedSettings,
 	mlCfg *config.FeedMLConfig,
 ) *FeedService {
@@ -223,6 +238,7 @@ func NewFeedService(
 		contentClient:      contentClient,
 		userClient:         userClient,
 		gigClient:          gigClient,
+		searchClient:       searchClient,
 		config:             cfg,
 		mlConfig:           mlCfg,
 		now:                time.Now,
@@ -1027,58 +1043,41 @@ func (s *FeedService) buildDiscoverHome(
 	rankingLoc *models.Location,
 	requestedPageSize int,
 ) (*models.DiscoverHome, string, error) {
-	candidates, err := s.loadDiscoverCandidates(ctx, userID, rankingLoc, settings, discoverCandidatePoolLimit(discoverVideosLimit+discoverUrgentLimit+discoverNearbyLimit+discoverRemoteHybridLimit))
+	candidates, err := s.loadDiscoverCandidates(ctx, userID, rankingLoc, settings, discoverCandidatePoolLimit(discoverRecommendedLimit+discoverVideosLimit))
 	if err != nil {
 		return nil, "", err
 	}
 
-	sections := make([]models.DiscoverSection, 0, 6)
+	sections := make([]models.DiscoverSection, 0, 4)
 	seenContentIDs := make(map[string]struct{})
-	noNearby := false
 	ranker := s.deterministicRankerVariant()
 
-	if section, total := buildUrgentDiscoverSection(candidates, seenContentIDs, discoverHomeLimit(requestedPageSize, discoverUrgentLimit)); len(section.FeedItems) > 0 {
+	if section, _ := s.buildRecommendedDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, discoverHomeLimit(requestedPageSize, discoverRecommendedLimit)); len(section.FeedItems) > 0 {
 		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, settings, rankingLoc)
 		section.FeedItems = rerankOutcome.Items
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
-		section.HasMore = total > int64(len(section.FeedItems))
 		sections = append(sections, section)
 	}
-	if section, total := buildNearbyDiscoverSection(candidates, seenContentIDs, rankingLoc, settings.GigRadiusKm, discoverHomeLimit(requestedPageSize, discoverNearbyLimit)); len(section.FeedItems) > 0 {
+	if section, _ := s.buildVideosDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, discoverHomeLimit(requestedPageSize, discoverVideosLimit)); len(section.FeedItems) > 0 {
 		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, settings, rankingLoc)
 		section.FeedItems = rerankOutcome.Items
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
-		section.HasMore = total > int64(len(section.FeedItems))
-		sections = append(sections, section)
-	} else if rankingLoc != nil {
-		noNearby = true
-	}
-	if section, total := buildRemoteHybridDiscoverSection(candidates, seenContentIDs, discoverHomeLimit(requestedPageSize, discoverRemoteHybridLimit)); len(section.FeedItems) > 0 {
-		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, settings, rankingLoc)
-		section.FeedItems = rerankOutcome.Items
-		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
-		section.HasMore = total > int64(len(section.FeedItems))
-		sections = append(sections, section)
-	}
-	if section, total := s.buildVideosDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, discoverHomeLimit(requestedPageSize, discoverVideosLimit)); len(section.FeedItems) > 0 {
-		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, settings, rankingLoc)
-		section.FeedItems = rerankOutcome.Items
-		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
-		section.HasMore = total > int64(len(section.FeedItems))
 		sections = append(sections, section)
 	}
 
-	peopleSection := buildPeopleDiscoverSection(candidates, userID, discoverHomeLimit(requestedPageSize, discoverPeopleLimit))
-	peopleSection.HasMore = len(peopleSection.Creators) >= discoverHomeLimit(requestedPageSize, discoverPeopleLimit)
-	sections = append(sections, peopleSection)
+	peopleSection, _ := s.buildPeopleDiscoverSection(ctx, userID, candidates, discoverHomeLimit(requestedPageSize, discoverPeopleLimit))
+	if len(peopleSection.Creators) > 0 {
+		sections = append(sections, peopleSection)
+	}
 
-	topicsSection := buildTopicsDiscoverSection(candidates, discoverHomeLimit(requestedPageSize, discoverTopicsLimit))
-	topicsSection.HasMore = len(topicsSection.Hashtags) >= discoverHomeLimit(requestedPageSize, discoverTopicsLimit)
-	sections = append(sections, topicsSection)
+	topicsSection, _ := s.buildTopicsDiscoverSection(ctx, candidates, discoverHomeLimit(requestedPageSize, discoverTopicsLimit))
+	if len(topicsSection.Hashtags) > 0 || len(topicsSection.SearchQueries) > 0 {
+		sections = append(sections, topicsSection)
+	}
 
 	return &models.DiscoverHome{
 		Sections: sections,
-		Notice:   discoverNoticeForContext(settings, resolvedLoc, noNearby),
+		Notice:   discoverNoticeForContext(settings, resolvedLoc, false),
 	}, ranker, nil
 }
 
@@ -1103,6 +1102,8 @@ func (s *FeedService) buildDiscoverSectionPage(
 	)
 
 	switch sectionType {
+	case models.DiscoverSectionRecommended:
+		section, total = s.buildRecommendedDiscoverSection(ctx, userID, candidates, nil, rankingLoc, page*pageSize)
 	case models.DiscoverSectionUrgentGigs:
 		section, total = buildUrgentDiscoverSection(candidates, nil, page*pageSize)
 	case models.DiscoverSectionNearbyGigs:
@@ -1113,11 +1114,9 @@ func (s *FeedService) buildDiscoverSectionPage(
 	case models.DiscoverSectionVideos:
 		section, total = s.buildVideosDiscoverSection(ctx, userID, candidates, nil, rankingLoc, page*pageSize)
 	case models.DiscoverSectionPeople:
-		section = buildPeopleDiscoverSection(candidates, userID, page*pageSize)
-		total = int64(len(section.Creators))
+		section, total = s.buildPeopleDiscoverSection(ctx, userID, candidates, page*pageSize)
 	case models.DiscoverSectionTopics:
-		section = buildTopicsDiscoverSection(candidates, page*pageSize)
-		total = int64(len(section.Hashtags))
+		section, total = s.buildTopicsDiscoverSection(ctx, candidates, page*pageSize)
 	default:
 		return nil, "", errutil.ErrInvalidInput
 	}
@@ -1129,7 +1128,7 @@ func (s *FeedService) buildDiscoverSectionPage(
 	}
 
 	pagedSection := paginateDiscoverSection(section, page, pageSize)
-	pagedSection.HasMore = total > int64(page*pageSize)
+	pagedSection.HasMore = section.HasMore
 
 	return &models.DiscoverSectionPage{
 		Section: pagedSection,
@@ -1255,6 +1254,7 @@ func buildUrgentDiscoverSection(candidates []models.FeedContent, seen map[string
 	return models.DiscoverSection{
 		Type:      models.DiscoverSectionUrgentGigs,
 		Title:     "Urgent Gigs",
+		HasMore:   total > int64(len(items)),
 		FeedItems: items,
 	}, total
 }
@@ -1300,6 +1300,7 @@ func buildNearbyDiscoverSection(candidates []models.FeedContent, seen map[string
 	return models.DiscoverSection{
 		Type:      models.DiscoverSectionNearbyGigs,
 		Title:     "Nearby Gigs",
+		HasMore:   total > int64(len(items)),
 		FeedItems: items,
 	}, total
 }
@@ -1328,6 +1329,35 @@ func buildRemoteHybridDiscoverSection(candidates []models.FeedContent, seen map[
 	return models.DiscoverSection{
 		Type:      models.DiscoverSectionRemoteAndHybridGigs,
 		Title:     "Remote & Hybrid",
+		HasMore:   total > int64(len(items)),
+		FeedItems: items,
+	}, total
+}
+
+func (s *FeedService) buildRecommendedDiscoverSection(ctx context.Context, userID uuid.UUID, candidates []models.FeedContent, seen map[string]struct{}, rankingLoc *models.Location, limit int) (models.DiscoverSection, int64) {
+	items := make([]models.FeedContent, 0, len(candidates))
+	for _, candidate := range candidates {
+		if !isDiscoverMediaCandidate(candidate) {
+			continue
+		}
+		if seen != nil {
+			if _, exists := seen[candidate.ContentID]; exists {
+				continue
+			}
+		}
+		items = append(items, candidate)
+	}
+	items = append([]models.FeedContent(nil), items...)
+	items = s.rankFeedItems(ctx, items, userID, rankingLoc, nil)
+	total := int64(len(items))
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	markSeenContentIDs(seen, items)
+	return models.DiscoverSection{
+		Type:      models.DiscoverSectionRecommended,
+		Title:     "Recommended",
+		HasMore:   total > int64(len(items)),
 		FeedItems: items,
 	}, total
 }
@@ -1335,7 +1365,7 @@ func buildRemoteHybridDiscoverSection(candidates []models.FeedContent, seen map[
 func (s *FeedService) buildVideosDiscoverSection(ctx context.Context, userID uuid.UUID, candidates []models.FeedContent, seen map[string]struct{}, rankingLoc *models.Location, limit int) (models.DiscoverSection, int64) {
 	items := make([]models.FeedContent, 0, len(candidates))
 	for _, candidate := range candidates {
-		if !strings.EqualFold(candidate.ContentType, "video_post") {
+		if !isDiscoverMediaCandidate(candidate) {
 			continue
 		}
 		if seen != nil {
@@ -1355,14 +1385,16 @@ func (s *FeedService) buildVideosDiscoverSection(ctx context.Context, userID uui
 	return models.DiscoverSection{
 		Type:      models.DiscoverSectionVideos,
 		Title:     "Videos",
+		HasMore:   total > int64(len(items)),
 		FeedItems: items,
 	}, total
 }
 
-func buildPeopleDiscoverSection(candidates []models.FeedContent, viewerID uuid.UUID, limit int) models.DiscoverSection {
+func (s *FeedService) buildPeopleDiscoverSection(ctx context.Context, viewerID uuid.UUID, candidates []models.FeedContent, limit int) (models.DiscoverSection, int64) {
 	type creatorAggregate struct {
-		summary *models.CreatorSummary
-		score   float64
+		summary   *models.CreatorSummary
+		score     float64
+		creatorID uuid.UUID
 	}
 	aggregates := make(map[uuid.UUID]*creatorAggregate)
 	for _, candidate := range candidates {
@@ -1372,7 +1404,7 @@ func buildPeopleDiscoverSection(candidates []models.FeedContent, viewerID uuid.U
 		entry := aggregates[candidate.Creator.ID]
 		if entry == nil {
 			summary := *candidate.Creator
-			entry = &creatorAggregate{summary: &summary}
+			entry = &creatorAggregate{summary: &summary, creatorID: candidate.Creator.ID}
 			aggregates[candidate.Creator.ID] = entry
 		}
 		entry.score += engagementScore(candidate) + recencyBoost(candidate)
@@ -1387,8 +1419,38 @@ func buildPeopleDiscoverSection(candidates []models.FeedContent, viewerID uuid.U
 		}
 		return strings.Compare(items[i].summary.Username, items[j].summary.Username) < 0
 	})
+	total := int64(len(items))
 	if limit > 0 && len(items) > limit {
 		items = items[:limit]
+	}
+	if len(items) > 0 && s.userClient != nil {
+		creatorIDs := make([]uuid.UUID, 0, len(items))
+		for _, item := range items {
+			if item.creatorID == uuid.Nil {
+				continue
+			}
+			creatorIDs = append(creatorIDs, item.creatorID)
+		}
+		if len(creatorIDs) > 0 {
+			if refreshed, err := s.userClient.GetUsersBatch(ctx, creatorIDs); err != nil {
+				log.Printf("Discover: failed to refresh creator summaries: %v", err)
+			} else {
+				for i := range items {
+					if summary := refreshed[items[i].creatorID]; summary != nil {
+						items[i].summary.Username = summary.Username
+						items[i].summary.DisplayName = summary.DisplayName
+						items[i].summary.AvatarURL = summary.AvatarURL
+					}
+				}
+			}
+
+			relationships := s.resolveDiscoverFollowRelationships(ctx, viewerID, creatorIDs)
+			for i := range items {
+				rel := relationships[items[i].creatorID]
+				items[i].summary.IsFollowing = rel.IsFollowing
+				items[i].summary.FollowsViewer = rel.FollowsViewer
+			}
+		}
 	}
 	creators := make([]models.CreatorSummary, 0, len(items))
 	for _, item := range items {
@@ -1397,11 +1459,12 @@ func buildPeopleDiscoverSection(candidates []models.FeedContent, viewerID uuid.U
 	return models.DiscoverSection{
 		Type:     models.DiscoverSectionPeople,
 		Title:    "People",
+		HasMore:  total > int64(len(creators)),
 		Creators: creators,
-	}
+	}, total
 }
 
-func buildTopicsDiscoverSection(candidates []models.FeedContent, limit int) models.DiscoverSection {
+func (s *FeedService) buildTopicsDiscoverSection(ctx context.Context, candidates []models.FeedContent, limit int) (models.DiscoverSection, int64) {
 	type hashtagAggregate struct {
 		name  string
 		score float64
@@ -1441,6 +1504,7 @@ func buildTopicsDiscoverSection(candidates []models.FeedContent, limit int) mode
 		}
 		return strings.Compare(items[i].name, items[j].name) < 0
 	})
+	hashtagTotal := int64(len(items))
 	if limit > 0 && len(items) > limit {
 		items = items[:limit]
 	}
@@ -1452,10 +1516,67 @@ func buildTopicsDiscoverSection(candidates []models.FeedContent, limit int) mode
 			UseCount: item.count,
 		})
 	}
+	searchQueries, searchTotal := s.loadTrendingSearchQueries(ctx, limit)
+	total := hashtagTotal
+	if searchTotal > total {
+		total = searchTotal
+	}
 	return models.DiscoverSection{
-		Type:     models.DiscoverSectionTopics,
-		Title:    "Topics",
-		Hashtags: hashtags,
+		Type:          models.DiscoverSectionTopics,
+		Title:         "Topics",
+		HasMore:       hashtagTotal > int64(len(hashtags)) || searchTotal > int64(len(searchQueries)),
+		Hashtags:      hashtags,
+		SearchQueries: searchQueries,
+	}, total
+}
+
+func (s *FeedService) loadTrendingSearchQueries(ctx context.Context, limit int) ([]models.SearchQuerySummary, int64) {
+	if s.searchClient == nil {
+		return []models.SearchQuerySummary{}, 0
+	}
+	queryLimit := limit
+	if queryLimit <= 0 {
+		queryLimit = discoverTopicSearchesLimit
+	}
+	searches, err := s.searchClient.GetPopularSearches(ctx, int32(queryLimit))
+	if err != nil {
+		log.Printf("Discover: failed to load trending search queries: %v", err)
+		return []models.SearchQuerySummary{}, 0
+	}
+	if searches == nil {
+		return []models.SearchQuerySummary{}, 0
+	}
+	return searches.Searches, searches.Total
+}
+
+func (s *FeedService) resolveDiscoverFollowRelationships(ctx context.Context, viewerID uuid.UUID, creatorIDs []uuid.UUID) map[uuid.UUID]userclient.FollowRelationship {
+	relationships := make(map[uuid.UUID]userclient.FollowRelationship, len(creatorIDs))
+	if viewerID == uuid.Nil || s.userClient == nil || len(creatorIDs) == 0 {
+		return relationships
+	}
+	for _, creatorID := range creatorIDs {
+		if creatorID == uuid.Nil {
+			continue
+		}
+		relationships[creatorID] = userclient.FollowRelationship{UserID: creatorID}
+	}
+	loaded, err := s.userClient.BatchGetFollowRelationships(ctx, viewerID, creatorIDs)
+	if err != nil {
+		log.Printf("Discover: failed to load follow relationships: %v", err)
+		return relationships
+	}
+	for creatorID, rel := range loaded {
+		relationships[creatorID] = rel
+	}
+	return relationships
+}
+
+func isDiscoverMediaCandidate(candidate models.FeedContent) bool {
+	switch strings.ToLower(strings.TrimSpace(candidate.ContentType)) {
+	case "video_post", "gig_post":
+		return true
+	default:
+		return candidate.GigSummary != nil
 	}
 }
 
@@ -1465,6 +1586,7 @@ func paginateDiscoverSection(section models.DiscoverSection, page, pageSize int)
 		section.Creators = paginateCreators(section.Creators, page, pageSize)
 	case models.DiscoverSectionTopics:
 		section.Hashtags = paginateHashtags(section.Hashtags, page, pageSize)
+		section.SearchQueries = paginateSearchQueries(section.SearchQueries, page, pageSize)
 	default:
 		section.FeedItems = paginateFeedItems(section.FeedItems, page, pageSize)
 	}
@@ -2689,7 +2811,8 @@ func discoverCandidatePoolLimit(limit int) int {
 
 func isSupportedDiscoverSectionType(sectionType string) bool {
 	switch sectionType {
-	case models.DiscoverSectionUrgentGigs,
+	case models.DiscoverSectionRecommended,
+		models.DiscoverSectionUrgentGigs,
 		models.DiscoverSectionNearbyGigs,
 		models.DiscoverSectionRemoteAndHybridGigs,
 		models.DiscoverSectionVideos,
@@ -2831,6 +2954,18 @@ func paginateHashtags(items []models.HashtagSummary, page, pageSize int) []model
 		end = len(items)
 	}
 	return append([]models.HashtagSummary(nil), items[start:end]...)
+}
+
+func paginateSearchQueries(items []models.SearchQuerySummary, page, pageSize int) []models.SearchQuerySummary {
+	start := (page - 1) * pageSize
+	if start >= len(items) {
+		return []models.SearchQuerySummary{}
+	}
+	end := start + pageSize
+	if end > len(items) {
+		end = len(items)
+	}
+	return append([]models.SearchQuerySummary(nil), items[start:end]...)
 }
 
 func maxInt(a, b int) int {

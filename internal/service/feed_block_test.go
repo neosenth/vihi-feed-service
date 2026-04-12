@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"github.com/google/uuid"
 )
 
@@ -20,6 +21,14 @@ func (f *fakeBlockStatusResolver) GetUsersBatch(ctx context.Context, userIDs []u
 
 func (f *fakeBlockStatusResolver) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {
 	return nil, nil
+}
+
+func (f *fakeBlockStatusResolver) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]uuid.UUID, int64, error) {
+	return []uuid.UUID{}, 0, nil
+}
+
+func (f *fakeBlockStatusResolver) BatchGetFollowRelationships(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]userclient.FollowRelationship, error) {
+	return map[uuid.UUID]userclient.FollowRelationship{}, nil
 }
 
 func (f *fakeBlockStatusResolver) GetBlockedUserIDs(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error) {

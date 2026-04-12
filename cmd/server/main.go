@@ -26,6 +26,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/observability"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/ratelimit"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/searchclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
@@ -122,6 +123,12 @@ func main() {
 		log.Println("Gig service (InternalGigService) enabled for feed gig enrichment")
 	}
 
+	var discoverSearchClient *searchclient.Client
+	if cfg.Search.ServiceURL != "" {
+		discoverSearchClient = searchclient.NewClient(cfg.Search.ServiceURL, cfg.Search.Timeout)
+		log.Println("Search service enabled for discover trending searches")
+	}
+
 	// Initialize service
 	feedService := service.NewFeedService(
 		feedRepo,
@@ -134,6 +141,7 @@ func main() {
 		contentClient,
 		feedUserClient,
 		gigClient,
+		discoverSearchClient,
 		&cfg.Feed,
 		&cfg.FeedML,
 	)

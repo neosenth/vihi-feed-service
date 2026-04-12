@@ -603,6 +603,9 @@ func discoverSectionToProto(section models.DiscoverSection) *feedv1.DiscoverSect
 	if len(section.Hashtags) > 0 {
 		out.Hashtags = hashtagSummariesToProto(section.Hashtags)
 	}
+	if len(section.SearchQueries) > 0 {
+		out.SearchQueries = searchQuerySummariesToProto(section.SearchQueries)
+	}
 	return out
 }
 
@@ -610,10 +613,23 @@ func creatorSummariesToProto(creators []models.CreatorSummary) []*feedv1.Creator
 	out := make([]*feedv1.CreatorSummary, 0, len(creators))
 	for _, creator := range creators {
 		out = append(out, &feedv1.CreatorSummary{
-			Id:          creator.ID.String(),
-			Username:    creator.Username,
-			DisplayName: creator.DisplayName,
-			AvatarUrl:   creator.AvatarURL,
+			Id:            creator.ID.String(),
+			Username:      creator.Username,
+			DisplayName:   creator.DisplayName,
+			AvatarUrl:     creator.AvatarURL,
+			IsFollowing:   creator.IsFollowing,
+			FollowsViewer: creator.FollowsViewer,
+		})
+	}
+	return out
+}
+
+func searchQuerySummariesToProto(searchQueries []models.SearchQuerySummary) []*feedv1.SearchQuerySummary {
+	out := make([]*feedv1.SearchQuerySummary, 0, len(searchQueries))
+	for _, query := range searchQueries {
+		out = append(out, &feedv1.SearchQuerySummary{
+			Query:    query.Query,
+			UseCount: query.UseCount,
 		})
 	}
 	return out
@@ -644,6 +660,8 @@ func discoverNoticeToProto(notice *models.DiscoverHomeNotice) *feedv1.DiscoverHo
 
 func discoverSectionTypeFromProto(sectionType feedv1.DiscoverSectionType) string {
 	switch sectionType {
+	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_RECOMMENDED:
+		return models.DiscoverSectionRecommended
 	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_URGENT_GIGS:
 		return models.DiscoverSectionUrgentGigs
 	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_NEARBY_GIGS:
@@ -663,6 +681,8 @@ func discoverSectionTypeFromProto(sectionType feedv1.DiscoverSectionType) string
 
 func discoverSectionTypeToProto(sectionType string) feedv1.DiscoverSectionType {
 	switch sectionType {
+	case models.DiscoverSectionRecommended:
+		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_RECOMMENDED
 	case models.DiscoverSectionUrgentGigs:
 		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_URGENT_GIGS
 	case models.DiscoverSectionNearbyGigs:
@@ -719,10 +739,12 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 		}
 		if v.Creator != nil {
 			result[i].Creator = &feedv1.CreatorSummary{
-				Id:          v.Creator.ID.String(),
-				Username:    v.Creator.Username,
-				DisplayName: v.Creator.DisplayName,
-				AvatarUrl:   v.Creator.AvatarURL,
+				Id:            v.Creator.ID.String(),
+				Username:      v.Creator.Username,
+				DisplayName:   v.Creator.DisplayName,
+				AvatarUrl:     v.Creator.AvatarURL,
+				IsFollowing:   v.Creator.IsFollowing || v.IsFollowingCreator,
+				FollowsViewer: v.Creator.FollowsViewer,
 			}
 		}
 		// Flattened playback fields (FeedContent schema v0.0.60)
