@@ -3,9 +3,17 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
+	"connectrpc.com/connect"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
+	"git.xsenth.com/neosenth/vihi-gen-go/content/v1/contentv1connect"
 	"github.com/google/uuid"
 )
 
@@ -52,9 +60,9 @@ func (f *fakeContentScoreRepo) IncrementBookmarkCount(_ context.Context, content
 	return nil
 }
 
-func (f *fakeContentScoreRepo) UpsertContentScore(_ context.Context, score *models.ContentScore) error {
+func (f *fakeContentScoreRepo) SeedContentProjection(_ context.Context, score *models.ContentScore) (repository.ProjectionSeedOutcome, error) {
 	f.upsertedScores = append(f.upsertedScores, score)
-	return nil
+	return repository.ProjectionSeedInserted, nil
 }
 
 func (f *fakeContentScoreRepo) DeleteContentProjection(_ context.Context, contentID uuid.UUID) error {
@@ -106,21 +114,23 @@ func (f *fakeConsumerFeedCache) InvalidateAllFeedCaches(_ context.Context) error
 	return nil
 }
 
-func (f *fakeContentScoreRepo) ApplyEventOnce(_ context.Context, eventID, _ string, contentID *uuid.UUID, fn func() error) error {
+func (f *fakeContentScoreRepo) ApplyEventOnce(_ context.Context, eventID, _ string, contentID *uuid.UUID, fn func() error) (bool, error) {
 	if f.eventCalls == nil {
 		f.eventCalls = make(map[string]int)
 	}
 	if f.eventCalls[eventID] > 0 {
-		return nil
+		return false, nil
 	}
 	f.eventCalls[eventID]++
 	if contentID != nil {
 		f.lastContentID = *contentID
 	}
 	if fn != nil {
-		return fn()
+		if err := fn(); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	return true, nil
 }
 
 func TestHandleCommentEvent_UsesCountDeltaWhenPresent(t *testing.T) {
@@ -297,6 +307,51 @@ func TestHandleContentLifecycleEvent_PublishedUpsertsProjectionOnce(t *testing.T
 	}
 }
 
+func TestHandleVideoCreatedEvent_SkipsDuplicateEventID(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	contentID := uuid.New()
+	creatorID := uuid.New()
+	mediaAssetID := uuid.New().String()
+	server := httptest.NewServer(newInternalContentMux(
+		&fakeInternalContentHandler{
+			items: map[string]*contentv1.Content{
+				mediaAssetID: {
+					ContentId: contentID.String(),
+					CreatorId: creatorID.String(),
+					HeroMedia: &contentv1.HeroMedia{MediaAssetId: mediaAssetID},
+				},
+			},
+		},
+	))
+	t.Cleanup(server.Close)
+
+	c := &EventsConsumer{
+		contentScoreRepo: repo,
+		contentClient:    contentclient.NewClient(server.URL, time.Second),
+	}
+	payload, err := json.Marshal(map[string]any{
+		"video_id":  mediaAssetID,
+		"user_id":   creatorID.String(),
+		"timestamp": time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleVideoCreatedEvent(context.Background(), "evt-video", models.EventTypeVideoCreated, payload); err != nil {
+		t.Fatalf("handleVideoCreatedEvent returned error: %v", err)
+	}
+	if err := c.handleVideoCreatedEvent(context.Background(), "evt-video", models.EventTypeVideoCreated, payload); err != nil {
+		t.Fatalf("duplicate video created event returned error: %v", err)
+	}
+	if len(repo.upsertedScores) != 1 {
+		t.Fatalf("expected duplicate video event to be ignored, got %d seeds", len(repo.upsertedScores))
+	}
+	if repo.upsertedScores[0].ContentID != contentID {
+		t.Fatalf("expected content %s, got %s", contentID, repo.upsertedScores[0].ContentID)
+	}
+}
+
 func TestHandleDiscoverySettingsUpdatedEvent_InvalidatesSettingsAndPersonalizedFeeds(t *testing.T) {
 	feedCache := &fakeConsumerFeedCache{}
 	c := &EventsConsumer{feedCache: feedCache}
@@ -355,4 +410,30 @@ func TestHandleContentLifecycleEvent_ArchivedDeletesProjection(t *testing.T) {
 	if repo.lastContentID != contentID {
 		t.Fatalf("expected projection delete for %s, got %s", contentID, repo.lastContentID)
 	}
+}
+
+type fakeInternalContentHandler struct {
+	contentv1connect.UnimplementedInternalContentServiceHandler
+	items map[string]*contentv1.Content
+}
+
+func (h *fakeInternalContentHandler) BatchGetContentsByHeroMediaAssetIds(
+	context.Context,
+	*connect.Request[contentv1.BatchGetContentsByHeroMediaAssetIdsRequest],
+) (*connect.Response[contentv1.BatchGetContentsByHeroMediaAssetIdsResponse], error) {
+	items := make([]*contentv1.Content, 0, len(h.items))
+	for _, item := range h.items {
+		items = append(items, item)
+	}
+	return connect.NewResponse(&contentv1.BatchGetContentsByHeroMediaAssetIdsResponse{
+		Items: items,
+	}), nil
+}
+
+func newInternalContentMux(handler contentv1connect.InternalContentServiceHandler) http.Handler {
+	path, serviceHandler := contentv1connect.NewInternalContentServiceHandler(handler)
+	mux := http.NewServeMux()
+	mux.Handle(path, serviceHandler)
+	mux.Handle("/", serviceHandler)
+	return mux
 }

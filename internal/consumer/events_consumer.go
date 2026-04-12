@@ -31,9 +31,9 @@ type contentScoreUpdater interface {
 	SetCommentCount(ctx context.Context, contentID uuid.UUID, count int64) error
 	IncrementShareCount(ctx context.Context, contentID uuid.UUID, delta int) error
 	IncrementBookmarkCount(ctx context.Context, contentID uuid.UUID, delta int) error
-	UpsertContentScore(ctx context.Context, score *models.ContentScore) error
+	SeedContentProjection(ctx context.Context, score *models.ContentScore) (repository.ProjectionSeedOutcome, error)
 	DeleteContentProjection(ctx context.Context, contentID uuid.UUID) error
-	ApplyEventOnce(ctx context.Context, eventID, eventType string, contentID *uuid.UUID, fn func() error) error
+	ApplyEventOnce(ctx context.Context, eventID, eventType string, contentID *uuid.UUID, fn func() error) (bool, error)
 }
 
 type feedProjectionStore interface {
@@ -213,7 +213,7 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, payload []byte) e
 	case models.EventTypeBookmarkCreated, models.EventTypeBookmarkDeleted:
 		return c.handleBookmarkEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeVideoCreated:
-		return c.handleVideoCreatedEvent(ctx, ce.Data)
+		return c.handleVideoCreatedEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeVideoDeleted:
 		return c.handleVideoDeletedEvent(ctx, ce.Data)
 	case models.EventTypeUserDiscoverySettingsUpdated:
@@ -279,9 +279,10 @@ func (c *EventsConsumer) handleLikeEvent(ctx context.Context, eventID, eventType
 		delta = -1
 	}
 
-	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+	_, err = c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 		return c.contentScoreRepo.IncrementLikeCount(ctx, contentID, delta)
 	})
+	return err
 }
 
 func (c *EventsConsumer) handleViewEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
@@ -300,9 +301,10 @@ func (c *EventsConsumer) handleViewEvent(ctx context.Context, eventID, eventType
 		return err
 	}
 
-	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+	_, err = c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 		return c.contentScoreRepo.IncrementViewCount(ctx, contentID)
 	})
+	return err
 }
 
 func (c *EventsConsumer) handleDiscoverySettingsUpdatedEvent(ctx context.Context, data json.RawMessage) error {
@@ -351,7 +353,7 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventID, eventT
 		return err
 	}
 
-	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+	_, err = c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 		if event.CommentCount != nil {
 			return c.contentScoreRepo.SetCommentCount(ctx, contentID, *event.CommentCount)
 		}
@@ -363,6 +365,7 @@ func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventID, eventT
 		}
 		return c.contentScoreRepo.IncrementCommentCount(ctx, contentID, delta)
 	})
+	return err
 }
 
 func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
@@ -382,9 +385,10 @@ func (c *EventsConsumer) handleShareEvent(ctx context.Context, eventID, eventTyp
 	if eventType == models.EventTypeShareDeleted {
 		delta = -1
 	}
-	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+	_, err = c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 		return c.contentScoreRepo.IncrementShareCount(ctx, contentID, delta)
 	})
+	return err
 }
 
 func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
@@ -402,12 +406,13 @@ func (c *EventsConsumer) handleBookmarkEvent(ctx context.Context, eventID, event
 	if eventType == models.EventTypeBookmarkDeleted {
 		delta = -1
 	}
-	return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+	_, err = c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 		return c.contentScoreRepo.IncrementBookmarkCount(ctx, contentID, delta)
 	})
+	return err
 }
 
-func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.RawMessage) error {
+func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
 		HeroMediaAssetID string `json:"video_id"`
 		UserID           string `json:"user_id"`
@@ -422,22 +427,27 @@ func (c *EventsConsumer) handleVideoCreatedEvent(ctx context.Context, data json.
 		return err
 	}
 
-	// Create initial score record with metadata
-	score := &models.ContentScore{
-		ContentID: contentID,
-		CreatorID: creatorID,
-		CreatedAt: time.Unix(event.Timestamp, 0),
-		// Initialize counters
-		ViewCount:     0,
-		LikeCount:     0,
-		CommentCount:  0,
-		ShareCount:    0,
-		BookmarkCount: 0,
-		// Default quality score
-		QualityScore: 0.5,
+	var outcome repository.ProjectionSeedOutcome
+	applied, err := c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		var seedErr error
+		outcome, seedErr = c.contentScoreRepo.SeedContentProjection(ctx, &models.ContentScore{
+			ContentID:      contentID,
+			CreatorID:      creatorID,
+			CreatedAt:      time.Unix(event.Timestamp, 0),
+			QualityScore:   0.5,
+			EngagementRate: 0,
+		})
+		return seedErr
+	})
+	if err != nil {
+		return err
 	}
-
-	return c.contentScoreRepo.UpsertContentScore(ctx, score)
+	if !applied {
+		logLifecycleProjectionSeed(eventType, contentID, eventID, "skipped_duplicate")
+		return nil
+	}
+	logLifecycleProjectionSeed(eventType, contentID, eventID, string(outcome))
+	return nil
 }
 
 func (c *EventsConsumer) handleVideoDeletedEvent(ctx context.Context, data json.RawMessage) error {
@@ -446,9 +456,10 @@ func (c *EventsConsumer) handleVideoDeletedEvent(ctx context.Context, data json.
 
 func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
-		ContentID string `json:"content_id"`
-		CreatorID string `json:"creator_id"`
-		State     string `json:"state"`
+		ContentID       string `json:"content_id"`
+		CreatorID       string `json:"creator_id"`
+		State           string `json:"state"`
+		UpdatedAtUnixMs int64  `json:"updated_at_unix_ms"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
@@ -459,7 +470,7 @@ func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventI
 	}
 	switch eventType {
 	case "content.archived", "content.tombstoned":
-		return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+		_, err = c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 			if err := c.feedRepo.DeleteContentFromFeeds(ctx, contentID.String()); err != nil {
 				return err
 			}
@@ -476,23 +487,50 @@ func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventI
 			}
 			return nil
 		})
+		return err
 	case "content.published":
 		creatorID, err := uuid.Parse(event.CreatorID)
 		if err != nil {
 			return err
 		}
-		return c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
-			return c.contentScoreRepo.UpsertContentScore(ctx, &models.ContentScore{
+		createdAt := time.Now().UTC()
+		if event.UpdatedAtUnixMs > 0 {
+			createdAt = time.UnixMilli(event.UpdatedAtUnixMs).UTC()
+		}
+		var outcome repository.ProjectionSeedOutcome
+		applied, err := c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
+			var seedErr error
+			outcome, seedErr = c.contentScoreRepo.SeedContentProjection(ctx, &models.ContentScore{
 				ContentID:      contentID,
 				CreatorID:      creatorID,
-				CreatedAt:      time.Now(),
+				CreatedAt:      createdAt,
 				QualityScore:   0.5,
 				EngagementRate: 0,
 			})
+			return seedErr
 		})
+		if err != nil {
+			return err
+		}
+		if !applied {
+			logLifecycleProjectionSeed(eventType, contentID, eventID, "skipped_duplicate")
+			return nil
+		}
+		logLifecycleProjectionSeed(eventType, contentID, eventID, string(outcome))
+		return nil
 	default:
 		return nil
 	}
+}
+
+func logLifecycleProjectionSeed(eventType string, contentID uuid.UUID, eventID, outcome string) {
+	log.Printf(
+		"Feed: lifecycle projection seed event_type=%s content_id=%s event_id=%s outcome=%s",
+		eventType,
+		contentID,
+		eventID,
+		outcome,
+	)
 }
 
 func (c *EventsConsumer) resolveContentByMediaAssetID(ctx context.Context, mediaAssetID string) (uuid.UUID, uuid.UUID, error) {

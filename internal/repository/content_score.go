@@ -5,17 +5,24 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
-	"github.com/pgvector/pgvector-go"
 )
 
 // ContentScoreRepository handles content engagement projections.
 type ContentScoreRepository struct {
 	db *sqlx.DB
 }
+
+type ProjectionSeedOutcome string
+
+const (
+	ProjectionSeedInserted                ProjectionSeedOutcome = "inserted"
+	ProjectionSeedUpdatedPreservingCounts ProjectionSeedOutcome = "updated_preserving_counts"
+)
 
 // NewContentScoreRepository creates a new content score repository.
 func NewContentScoreRepository(db *sqlx.DB) *ContentScoreRepository {
@@ -74,55 +81,64 @@ func (r *ContentScoreRepository) GetContentScores(ctx context.Context, contentID
 	return result, nil
 }
 
-func embeddingForDB(e []float32) interface{} {
-	if len(e) == 0 {
-		return nil
+// SeedContentProjection creates or enriches lifecycle projection metadata without lowering counters.
+func (r *ContentScoreRepository) SeedContentProjection(ctx context.Context, score *models.ContentScore) (ProjectionSeedOutcome, error) {
+	if score == nil {
+		return "", fmt.Errorf("content score is required")
 	}
-	return pgvector.NewVector(e)
-}
+	outcome := ProjectionSeedInserted
+	exists, err := r.projectionExists(ctx, score.ContentID)
+	if err != nil {
+		return "", err
+	}
+	if exists {
+		outcome = ProjectionSeedUpdatedPreservingCounts
+	}
 
-// UpsertContentScore updates or inserts a content score projection.
-func (r *ContentScoreRepository) UpsertContentScore(ctx context.Context, score *models.ContentScore) error {
+	createdAt := score.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+
 	query := `
 		INSERT INTO content_scores (
 			content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-			engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-			hourly_views, hourly_engagements, quality_score,
-			latitude, longitude, location, embedding, creator_id
+			quality_score, creator_id, created_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::float8, $15::float8,
-			CASE WHEN $14 IS NOT NULL AND $15 IS NOT NULL
-			     THEN ST_SetSRID(ST_MakePoint($15::float8, $14::float8), 4326)::geography
-			     ELSE NULL END,
-			$16, $17
+			$1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6),
+			$7, $8, $9
 		)
 		ON CONFLICT (content_id) DO UPDATE SET
-			view_count = EXCLUDED.view_count,
-			like_count = EXCLUDED.like_count,
-			comment_count = EXCLUDED.comment_count,
-			share_count = EXCLUDED.share_count,
-			bookmark_count = EXCLUDED.bookmark_count,
-			engagement_rate = EXCLUDED.engagement_rate,
-			completion_rate = EXCLUDED.completion_rate,
-			avg_watch_percentage = EXCLUDED.avg_watch_percentage,
-			skip_rate = EXCLUDED.skip_rate,
-			hourly_views = EXCLUDED.hourly_views,
-			hourly_engagements = EXCLUDED.hourly_engagements,
-			quality_score = EXCLUDED.quality_score,
-			latitude = EXCLUDED.latitude,
-			longitude = EXCLUDED.longitude,
-			location = EXCLUDED.location,
-			embedding = EXCLUDED.embedding,
+			creator_id = COALESCE(content_scores.creator_id, EXCLUDED.creator_id),
+			created_at = LEAST(content_scores.created_at, EXCLUDED.created_at),
+			quality_score = GREATEST(content_scores.quality_score, EXCLUDED.quality_score),
 			updated_at = NOW()
 	`
-	_, err := r.db.ExecContext(ctx, query,
-		score.ContentID, score.ViewCount, score.LikeCount, score.CommentCount,
-		score.ShareCount, score.BookmarkCount, score.EngagementRate, score.CompletionRate,
-		score.AvgWatchPercentage, score.SkipRate, score.HourlyViews, score.HourlyEngagements,
-		score.QualityScore, score.Latitude, score.Longitude,
-		embeddingForDB(score.Embedding), score.CreatorID,
+	_, err = r.db.ExecContext(
+		ctx,
+		query,
+		score.ContentID,
+		score.ViewCount,
+		score.LikeCount,
+		score.CommentCount,
+		score.ShareCount,
+		score.BookmarkCount,
+		score.QualityScore,
+		score.CreatorID,
+		createdAt,
 	)
-	return err
+	if err != nil {
+		return "", err
+	}
+	return outcome, nil
+}
+
+func (r *ContentScoreRepository) projectionExists(ctx context.Context, contentID uuid.UUID) (bool, error) {
+	var exists bool
+	if err := r.db.GetContext(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM content_scores WHERE content_id = $1)`, contentID); err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 func (r *ContentScoreRepository) IncrementLikeCount(ctx context.Context, contentID uuid.UUID, delta int) error {
@@ -304,13 +320,13 @@ func (r *ContentScoreRepository) DeleteContentProjection(ctx context.Context, co
 	return err
 }
 
-func (r *ContentScoreRepository) ApplyEventOnce(ctx context.Context, eventID, eventType string, contentID *uuid.UUID, fn func() error) error {
+func (r *ContentScoreRepository) ApplyEventOnce(ctx context.Context, eventID, eventType string, contentID *uuid.UUID, fn func() error) (bool, error) {
 	if eventID == "" {
-		return fmt.Errorf("event id is required")
+		return false, fmt.Errorf("event id is required")
 	}
 	tx, err := r.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 
@@ -319,24 +335,24 @@ func (r *ContentScoreRepository) ApplyEventOnce(ctx context.Context, eventID, ev
 		maybeContentID = *contentID
 	}
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO feed_consumed_events (event_id, event_type, content_id)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (event_id) DO NOTHING
-	`, eventID, eventType, maybeContentID)
+			INSERT INTO feed_consumed_events (event_id, event_type, content_id)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (event_id) DO NOTHING
+		`, eventID, eventType, maybeContentID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if rowsAffected == 0 {
-		return tx.Commit()
+		return false, tx.Commit()
 	}
 	if fn != nil {
 		if err := fn(); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	return true, tx.Commit()
 }
