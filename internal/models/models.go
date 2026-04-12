@@ -2,11 +2,37 @@ package models
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pgvector/pgvector-go"
 )
+
+// Float32Vector wraps a pgvector embedding and tolerates NULL database values.
+type Float32Vector []float32
+
+func (v *Float32Vector) Scan(src interface{}) error {
+	if src == nil {
+		*v = nil
+		return nil
+	}
+
+	var parsed pgvector.Vector
+	if err := (&parsed).Scan(src); err != nil {
+		return err
+	}
+	*v = append((*v)[:0], parsed.Slice()...)
+	return nil
+}
+
+func (v Float32Vector) Value() (driver.Value, error) {
+	if v == nil {
+		return nil, nil
+	}
+	return pgvector.NewVector([]float32(v)).Value()
+}
 
 // UserLocation represents user's current/last known location
 type UserLocation struct {
@@ -143,7 +169,7 @@ type ContentScore struct {
 	QualityScore       float64         `db:"quality_score"`
 	Latitude           sql.NullFloat64 `db:"latitude"`
 	Longitude          sql.NullFloat64 `db:"longitude"`
-	Embedding          []float32       `db:"embedding"`
+	Embedding          Float32Vector   `db:"embedding"`
 	CreatorID          uuid.UUID       `db:"creator_id"`
 	CreatedAt          time.Time       `db:"created_at"`
 	UpdatedAt          time.Time       `db:"updated_at"`

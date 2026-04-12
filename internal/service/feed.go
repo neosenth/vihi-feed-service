@@ -1969,7 +1969,7 @@ func (s *FeedService) enrichWithEngagementScores(ctx context.Context, videos []m
 	scores, err := s.contentScoreRepo.GetContentScores(ctx, contentIDs)
 	if err != nil {
 		log.Printf("Feed: failed to get content scores: %v", err)
-		return
+		scores = make(map[uuid.UUID]*models.ContentScore, len(contentIDs))
 	}
 	s.backfillMissingEngagementScores(ctx, contentIDs, scores)
 	for i := range videos {

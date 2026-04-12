@@ -36,7 +36,7 @@ func (r *ContentScoreRepository) GetContentScore(ctx context.Context, contentID 
 		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
 		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
 		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, embedding, creator_id, created_at, updated_at
+		       latitude, longitude, creator_id, created_at, updated_at
 		FROM content_scores
 		WHERE content_id = $1
 	`
@@ -60,7 +60,7 @@ func (r *ContentScoreRepository) GetContentScores(ctx context.Context, contentID
 		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
 		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
 		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, embedding, creator_id, created_at, updated_at
+		       latitude, longitude, creator_id, created_at, updated_at
 		FROM content_scores
 		WHERE content_id IN (?)
 	`, contentIDs)
