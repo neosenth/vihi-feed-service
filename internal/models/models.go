@@ -103,13 +103,13 @@ type DiscoverSection struct {
 }
 
 type DiscoverHome struct {
-	Sections []DiscoverSection  `json:"sections"`
+	Sections []DiscoverSection   `json:"sections"`
 	Notice   *DiscoverHomeNotice `json:"notice,omitempty"`
 }
 
 type DiscoverSectionPage struct {
-	Section DiscoverSection   `json:"section"`
-	Total   int64             `json:"total"`
+	Section DiscoverSection     `json:"section"`
+	Total   int64               `json:"total"`
 	Notice  *DiscoverHomeNotice `json:"notice,omitempty"`
 }
 
@@ -256,7 +256,6 @@ type CreatorSummary struct {
 	Username    string
 	DisplayName string
 	AvatarURL   string
-	IsVerified  bool
 }
 
 // SoundInfo represents sound/music info
@@ -277,15 +276,15 @@ type FeedReason struct {
 
 // FeedType constants
 const (
-	FeedTypeFYP       = "fyp"
-	FeedTypeFollowing = "following"
-	FeedTypeNearby    = "nearby"
-	FeedTypeTrending  = "trending"
-	FeedTypeDiscoverHome = "discover_home"
+	FeedTypeFYP             = "fyp"
+	FeedTypeFollowing       = "following"
+	FeedTypeNearby          = "nearby"
+	FeedTypeTrending        = "trending"
+	FeedTypeDiscoverHome    = "discover_home"
 	FeedTypeDiscoverSection = "discover_section"
-	FeedTypeCategory  = "category"
-	FeedTypeHashtag   = "hashtag"
-	FeedTypeSound     = "sound"
+	FeedTypeCategory        = "category"
+	FeedTypeHashtag         = "hashtag"
+	FeedTypeSound           = "sound"
 )
 
 // TrendingPeriod constants

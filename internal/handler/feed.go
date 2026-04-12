@@ -614,7 +614,6 @@ func creatorSummariesToProto(creators []models.CreatorSummary) []*feedv1.Creator
 			Username:    creator.Username,
 			DisplayName: creator.DisplayName,
 			AvatarUrl:   creator.AvatarURL,
-			IsVerified:  creator.IsVerified,
 		})
 	}
 	return out
@@ -724,7 +723,6 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 				Username:    v.Creator.Username,
 				DisplayName: v.Creator.DisplayName,
 				AvatarUrl:   v.Creator.AvatarURL,
-				IsVerified:  v.Creator.IsVerified,
 			}
 		}
 		// Flattened playback fields (FeedContent schema v0.0.60)
