@@ -249,7 +249,7 @@ type FeedContent struct {
 	// Owner-only: visibility (e.g. "public", "private") and video_status (e.g. "VIDEO_STATUS_PROCESSING", "VIDEO_STATUS_READY")
 	Visibility      string
 	HeroMediaStatus string
-	// Enriched: hero media URLs + caption from content-service.
+	// Enriched: hero media URLs + localized body from content-service.
 	HeroMediaSummary *HeroMediaSummary
 
 	// Gig content: set when InternalGigService.BatchGetGigsByContentIds returns
@@ -275,11 +275,12 @@ type GigSummary struct {
 	CanQuote       bool
 }
 
-// HeroMediaSummary holds playback URLs and caption for feed display.
+// HeroMediaSummary holds playback URLs and body text for feed display.
 type HeroMediaSummary struct {
 	HlsUrl       string
 	ThumbnailUrl string
-	Caption      string
+	Body         string
+	BodyLocale   string
 }
 
 // CreatorSummary represents compact creator info

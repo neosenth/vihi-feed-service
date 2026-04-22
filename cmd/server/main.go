@@ -21,6 +21,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/gigclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/localizationclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/observability"
@@ -129,6 +130,12 @@ func main() {
 		log.Println("Search service enabled for discover trending searches")
 	}
 
+	var localizationClient *localizationclient.Client
+	if cfg.Localization.ServiceURL != "" {
+		localizationClient = localizationclient.NewClient(cfg.Localization.ServiceURL, cfg.Localization.Timeout)
+		log.Println("Localization service enabled for feed text resolution")
+	}
+
 	// Initialize service
 	feedService := service.NewFeedService(
 		feedRepo,
@@ -157,7 +164,7 @@ func main() {
 	}
 
 	// Initialize handler
-	feedHandler := handler.NewFeedHandler(feedService, feedUserClient)
+	feedHandler := handler.NewFeedHandler(feedService, feedUserClient, localizationClient)
 	internalFeedHandler := handler.NewInternalFeedServiceHandler(feedService)
 
 	// Create interceptors

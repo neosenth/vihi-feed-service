@@ -23,6 +23,7 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/searchclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
+	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
 	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
@@ -1984,11 +1985,12 @@ func (s *FeedService) applyContentProjection(video *models.FeedContent, content 
 			video.HeroMediaSummary.ThumbnailUrl = hero.GetThumbnailUrl()
 		}
 	}
-	if caption := strings.TrimSpace(content.GetCaption()); caption != "" {
+	if body := content.GetBody(); strings.TrimSpace(body.GetDisplayText()) != "" || strings.TrimSpace(body.GetSourceText()) != "" {
 		if video.HeroMediaSummary == nil {
 			video.HeroMediaSummary = &models.HeroMediaSummary{}
 		}
-		video.HeroMediaSummary.Caption = caption
+		video.HeroMediaSummary.Body = localizedDisplayText(body)
+		video.HeroMediaSummary.BodyLocale = localizedDisplayLocale(body)
 	}
 	video.Hashtags = append(video.Hashtags[:0], content.GetHashtags()...)
 	if location := content.GetLocation(); location != nil {
@@ -2009,7 +2011,7 @@ func contentGigToSummary(gig *contentv1.GigExtensionSummary) *models.GigSummary 
 	}
 	return &models.GigSummary{
 		GigID:          gig.GetGigId(),
-		Title:          gig.GetTitle(),
+		Title:          localizedDisplayText(gig.GetTitle()),
 		EstimatedPrice: gig.GetEstimatedPrice(),
 		AcceptedPrice:  gig.GetAcceptedPrice(),
 		Currency:       gig.GetCurrency(),
@@ -2316,7 +2318,7 @@ func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
 	}
 	s := &models.GigSummary{
 		GigID:          gig.Id,
-		Title:          gig.Title,
+		Title:          localizedDisplayText(gig.Title),
 		EstimatedPrice: gig.EstimatedPrice,
 		AcceptedPrice:  gig.AcceptedPrice,
 		Currency:       gig.Currency,
@@ -2335,10 +2337,31 @@ func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
 	return s
 }
 
+func localizedDisplayText(text *commonv1.LocalizedText) string {
+	if text == nil {
+		return ""
+	}
+	if display := strings.TrimSpace(text.GetDisplayText()); display != "" {
+		return display
+	}
+	return strings.TrimSpace(text.GetSourceText())
+}
+
+func localizedDisplayLocale(text *commonv1.LocalizedText) string {
+	if text == nil {
+		return ""
+	}
+	if locale := strings.TrimSpace(text.GetDisplayLocale()); locale != "" {
+		return locale
+	}
+	return strings.TrimSpace(text.GetSourceLocale())
+}
+
 // SharePreviewOutput is the aggregated share-preview payload for web/social (used by share-link-service).
 type SharePreviewOutput struct {
 	ThumbnailURL     string
-	Caption          string
+	Body             string
+	BodyLocale       string
 	CreatorName      string
 	CreatorAvatarURL string
 	AppDeepLink      string
@@ -2685,12 +2708,15 @@ func (s *FeedService) GetSharePreview(ctx context.Context, contentID string) (*S
 		return nil, err
 	}
 	out := &SharePreviewOutput{
-		ThumbnailURL: fv.HeroMediaSummary.ThumbnailUrl,
-		Caption:      fv.HeroMediaSummary.Caption,
 		LikeCount:    fv.LikeCount,
 		CommentCount: fv.CommentCount,
 		ShareCount:   fv.ShareCount,
 		Gig:          fv.GigSummary,
+	}
+	if fv.HeroMediaSummary != nil {
+		out.ThumbnailURL = fv.HeroMediaSummary.ThumbnailUrl
+		out.Body = fv.HeroMediaSummary.Body
+		out.BodyLocale = fv.HeroMediaSummary.BodyLocale
 	}
 	base := strings.TrimSuffix(s.config.ShareLinkBaseURL, "/")
 	out.AppDeepLink = base + "/v/" + contentID

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/localizationclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
@@ -20,13 +21,14 @@ import (
 
 // FeedHandler implements the FeedService Connect-RPC handler
 type FeedHandler struct {
-	feedService *service.FeedService
-	userClient  *userclient.Client // optional: for resolving following IDs (InternalUserService)
+	feedService        *service.FeedService
+	userClient         *userclient.Client // optional: for resolving following IDs (InternalUserService)
+	localizationClient *localizationclient.Client
 }
 
 // NewFeedHandler creates a new feed handler. userClient may be nil (following feed will be empty).
-func NewFeedHandler(feedService *service.FeedService, userClient *userclient.Client) *FeedHandler {
-	return &FeedHandler{feedService: feedService, userClient: userClient}
+func NewFeedHandler(feedService *service.FeedService, userClient *userclient.Client, localizationClient *localizationclient.Client) *FeedHandler {
+	return &FeedHandler{feedService: feedService, userClient: userClient, localizationClient: localizationClient}
 }
 
 // Ensure FeedHandler implements the interface
@@ -46,7 +48,7 @@ func (h *FeedHandler) GetFeedItem(ctx context.Context, req *connect.Request[feed
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
-	items := feedItemsToProto([]models.FeedContent{*item})
+	items := h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), []models.FeedContent{*item})
 	if len(items) == 0 {
 		return nil, errutil.ToConnectError(errutil.ErrNotFound)
 	}
@@ -73,7 +75,7 @@ func (h *FeedHandler) GetForYouFeed(ctx context.Context, req *connect.Request[fe
 	}
 
 	resp := &feedv1.GetForYouFeedResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 		SessionId:  uuid.New().String(),
 	}
@@ -113,7 +115,7 @@ func (h *FeedHandler) GetFollowingFeed(ctx context.Context, req *connect.Request
 	}
 
 	resp := &feedv1.GetFollowingFeedResponse{
-		Items:         feedItemsToProto(videos),
+		Items:         h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination:    createPaginationResponse(page, pageSize, total),
 		HasNewContent: hasNew,
 	}
@@ -141,7 +143,7 @@ func (h *FeedHandler) GetNearbyFeed(ctx context.Context, req *connect.Request[fe
 	}
 
 	resp := &feedv1.GetNearbyFeedResponse{
-		Items:            feedItemsToProto(videos),
+		Items:            h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination:       createPaginationResponse(page, pageSize, total),
 		TotalNearbyItems: total,
 	}
@@ -166,7 +168,7 @@ func (h *FeedHandler) GetTrendingFeed(ctx context.Context, req *connect.Request[
 	}
 
 	resp := &feedv1.GetTrendingFeedResponse{
-		Items:          feedItemsToProto(videos),
+		Items:          h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination:     createPaginationResponse(page, pageSize, total),
 		TrendingRegion: region,
 	}
@@ -188,7 +190,7 @@ func (h *FeedHandler) GetCreatorFeed(ctx context.Context, req *connect.Request[f
 		return nil, errutil.ToConnectError(err)
 	}
 	resp := &feedv1.GetCreatorFeedResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}
 	return connect.NewResponse(resp), nil
@@ -212,7 +214,7 @@ func (h *FeedHandler) GetDiscoverHome(ctx context.Context, req *connect.Request[
 	}
 
 	return connect.NewResponse(&feedv1.GetDiscoverHomeResponse{
-		Sections: discoverSectionsToProto(home.Sections),
+		Sections: h.discoverSectionsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), home.Sections),
 		Notice:   discoverNoticeToProto(home.Notice),
 	}), nil
 }
@@ -239,7 +241,7 @@ func (h *FeedHandler) GetDiscoverSection(ctx context.Context, req *connect.Reque
 	}
 
 	return connect.NewResponse(&feedv1.GetDiscoverSectionResponse{
-		Section:    discoverSectionToProto(sectionPage.Section),
+		Section:    h.discoverSectionToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), sectionPage.Section),
 		Pagination: createPaginationResponse(page, pageSize, sectionPage.Total),
 		Notice:     discoverNoticeToProto(sectionPage.Notice),
 	}), nil
@@ -261,7 +263,7 @@ func (h *FeedHandler) GetBookmarkFeed(ctx context.Context, req *connect.Request[
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetBookmarkFeedResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
 }
@@ -286,7 +288,7 @@ func (h *FeedHandler) GetGigPostedFeed(ctx context.Context, req *connect.Request
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetGigPostedFeedResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
 }
@@ -311,7 +313,7 @@ func (h *FeedHandler) GetGigDoneFeed(ctx context.Context, req *connect.Request[f
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetGigDoneFeedResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
 }
@@ -330,7 +332,7 @@ func (h *FeedHandler) GetContentByHashtag(ctx context.Context, req *connect.Requ
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetContentByHashtagResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		TotalCount: total,
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
@@ -353,7 +355,7 @@ func (h *FeedHandler) GetContentByLocation(ctx context.Context, req *connect.Req
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetContentByLocationResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		TotalCount: total,
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
@@ -372,7 +374,7 @@ func (h *FeedHandler) SearchContent(ctx context.Context, req *connect.Request[fe
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.SearchContentResponse{
-		Items:      feedItemsToProto(videos),
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		TotalCount: total,
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
@@ -577,15 +579,15 @@ func locationToProto(loc *models.Location) *feedv1.Location {
 	}
 }
 
-func discoverSectionsToProto(sections []models.DiscoverSection) []*feedv1.DiscoverSection {
+func (h *FeedHandler) discoverSectionsToProto(ctx context.Context, locale string, sections []models.DiscoverSection) []*feedv1.DiscoverSection {
 	out := make([]*feedv1.DiscoverSection, 0, len(sections))
 	for _, section := range sections {
-		out = append(out, discoverSectionToProto(section))
+		out = append(out, h.discoverSectionToProto(ctx, locale, section))
 	}
 	return out
 }
 
-func discoverSectionToProto(section models.DiscoverSection) *feedv1.DiscoverSection {
+func (h *FeedHandler) discoverSectionToProto(ctx context.Context, locale string, section models.DiscoverSection) *feedv1.DiscoverSection {
 	if section.Type == "" {
 		return nil
 	}
@@ -595,7 +597,7 @@ func discoverSectionToProto(section models.DiscoverSection) *feedv1.DiscoverSect
 		HasMore: section.HasMore,
 	}
 	if len(section.FeedItems) > 0 {
-		out.FeedItems = feedItemsToProto(section.FeedItems)
+		out.FeedItems = h.feedItemsToProto(ctx, locale, section.FeedItems)
 	}
 	if len(section.Creators) > 0 {
 		out.Creators = creatorSummariesToProto(section.Creators)
@@ -713,6 +715,60 @@ func discoverNoticeTypeToProto(noticeType string) feedv1.DiscoverHomeNoticeType 
 	}
 }
 
+func (h *FeedHandler) feedItemsToProto(ctx context.Context, locale string, videos []models.FeedContent) []*feedv1.FeedItem {
+	items := feedItemsToProto(videos)
+	h.applyLocalizedText(ctx, locale, items)
+	return items
+}
+
+func (h *FeedHandler) applyLocalizedText(ctx context.Context, locale string, items []*feedv1.FeedItem) {
+	if h.localizationClient == nil || strings.TrimSpace(locale) == "" || len(items) == 0 {
+		return
+	}
+	keys := make([]localizationclient.ResourceKey, 0, len(items)*2)
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if item.GetContentId() != "" {
+			keys = append(keys, localizationclient.ResourceKey{
+				ResourceType: "content",
+				ResourceID:   item.GetContentId(),
+				FieldName:    "body",
+			})
+		}
+		if item.GetGig() != nil && item.GetGig().GetGigId() != "" {
+			keys = append(keys, localizationclient.ResourceKey{
+				ResourceType: "gig",
+				ResourceID:   item.GetGig().GetGigId(),
+				FieldName:    "title",
+			})
+		}
+	}
+	resolved, err := h.localizationClient.BatchResolveText(ctx, locale, keys)
+	if err != nil {
+		log.Printf("Feed: localization resolution failed for locale %q: %v", locale, err)
+		return
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if text := resolved[localizationclient.ResourceKey{ResourceType: "content", ResourceID: item.GetContentId(), FieldName: "body"}]; hasLocalizedText(text) {
+			item.Body = text
+		}
+		if item.GetGig() != nil {
+			if text := resolved[localizationclient.ResourceKey{ResourceType: "gig", ResourceID: item.GetGig().GetGigId(), FieldName: "title"}]; hasLocalizedText(text) {
+				item.Gig.Title = text
+			}
+		}
+	}
+}
+
+func hasLocalizedText(text *commonv1.LocalizedText) bool {
+	return text != nil && (strings.TrimSpace(text.GetSourceText()) != "" || strings.TrimSpace(text.GetDisplayText()) != "")
+}
+
 func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 	result := make([]*feedv1.FeedItem, len(videos))
 	for i, v := range videos {
@@ -747,7 +803,7 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 				FollowsViewer: v.Creator.FollowsViewer,
 			}
 		}
-		// Flattened playback fields (FeedContent schema v0.0.60)
+		// Flattened playback fields.
 		if v.HeroMediaSummary != nil {
 			if v.HeroMediaSummary.HlsUrl != "" {
 				result[i].HlsUrl = &v.HeroMediaSummary.HlsUrl
@@ -755,8 +811,8 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 			if v.HeroMediaSummary.ThumbnailUrl != "" {
 				result[i].ThumbnailUrl = &v.HeroMediaSummary.ThumbnailUrl
 			}
-			if v.HeroMediaSummary.Caption != "" {
-				result[i].Caption = &v.HeroMediaSummary.Caption
+			if v.HeroMediaSummary.Body != "" {
+				result[i].Body = localizedText(v.HeroMediaSummary.Body, v.HeroMediaSummary.BodyLocale)
 			}
 		}
 		if v.FeedReason != nil {
@@ -793,7 +849,7 @@ func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 	}
 	return &feedv1.GigSummary{
 		GigId:          j.GigID,
-		Title:          j.Title,
+		Title:          localizedText(j.Title, ""),
 		EstimatedPrice: j.EstimatedPrice,
 		AcceptedPrice:  j.AcceptedPrice,
 		Currency:       j.Currency,
@@ -805,6 +861,21 @@ func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
 		HasQuote:       j.HasQuote,
 		MyQuoteId:      j.MyQuoteID,
 		CanQuote:       j.CanQuote,
+	}
+}
+
+func localizedText(text string, locale string) *commonv1.LocalizedText {
+	text = strings.TrimSpace(text)
+	locale = strings.TrimSpace(locale)
+	if text == "" {
+		return nil
+	}
+	return &commonv1.LocalizedText{
+		SourceLocale:  locale,
+		DisplayLocale: locale,
+		SourceText:    text,
+		DisplayText:   text,
+		Availability:  commonv1.TranslationAvailability_TRANSLATION_AVAILABILITY_SOURCE,
 	}
 }
 

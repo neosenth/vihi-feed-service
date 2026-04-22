@@ -63,7 +63,7 @@ func (h *InternalFeedServiceHandler) GetSharePreview(ctx context.Context, req *c
 	}
 	return connect.NewResponse(&feedv1.GetSharePreviewResponse{
 		ThumbnailUrl:     out.ThumbnailURL,
-		Caption:          out.Caption,
+		Body:             localizedText(out.Body, out.BodyLocale),
 		CreatorName:      out.CreatorName,
 		CreatorAvatarUrl: out.CreatorAvatarURL,
 		AppDeepLink:      out.AppDeepLink,

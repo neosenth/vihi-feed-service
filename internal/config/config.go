@@ -12,18 +12,19 @@ import (
 
 // Config holds all service configuration
 type Config struct {
-	Service     ServiceConfig
-	Database    DatabaseConfig
-	Redis       RedisConfig
-	RateLimit   RateLimitConfig
-	NATS        NATSConfig
-	FeedML      FeedMLConfig
-	Feed        FeedSettings
-	Interaction InteractionConfig
-	Content     ContentServiceConfig
-	User        UserServiceConfig
-	Gig         GigServiceConfig
-	Search      SearchServiceConfig
+	Service      ServiceConfig
+	Database     DatabaseConfig
+	Redis        RedisConfig
+	RateLimit    RateLimitConfig
+	NATS         NATSConfig
+	FeedML       FeedMLConfig
+	Feed         FeedSettings
+	Interaction  InteractionConfig
+	Content      ContentServiceConfig
+	User         UserServiceConfig
+	Gig          GigServiceConfig
+	Search       SearchServiceConfig
+	Localization LocalizationServiceConfig
 }
 
 // UserServiceConfig holds InternalUserService connection (for GetFollowing - following feed).
@@ -53,6 +54,12 @@ type GigServiceConfig struct {
 
 // SearchServiceConfig holds SearchService connection for discover metadata.
 type SearchServiceConfig struct {
+	ServiceURL string
+	Timeout    time.Duration
+}
+
+// LocalizationServiceConfig holds localization-service connection settings.
+type LocalizationServiceConfig struct {
 	ServiceURL string
 	Timeout    time.Duration
 }
@@ -307,6 +314,10 @@ func Load() (*Config, error) {
 		Search: SearchServiceConfig{
 			ServiceURL: getEnvOrDefault("SEARCH_SERVICE_URL", "http://localhost:8005"),
 			Timeout:    getEnvAsDurationOrDefault("SEARCH_SERVICE_TIMEOUT", 10*time.Second),
+		},
+		Localization: LocalizationServiceConfig{
+			ServiceURL: getEnvOrDefault("LOCALIZATION_SERVICE_URL", "http://localhost:8021"),
+			Timeout:    getEnvAsDurationOrDefault("LOCALIZATION_SERVICE_TIMEOUT", 3*time.Second),
 		},
 	}
 
