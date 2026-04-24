@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	localeutil "git.xsenth.com/neosenth/vihi-feed-service/internal/locale"
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	localizationv1 "git.xsenth.com/neosenth/vihi-gen-go/localization/v1"
 	"git.xsenth.com/neosenth/vihi-gen-go/localization/v1/localizationv1connect"
@@ -67,7 +68,7 @@ func (c *Client) BatchResolveText(ctx context.Context, locale string, keys []Res
 	}
 	req := connect.NewRequest(&localizationv1.BatchResolveTextRequest{
 		Items:         items,
-		LocaleContext: &commonv1.LocaleContext{Locale: locale},
+		LocaleContext: &commonv1.LocaleContext{Locale: localeutil.Normalize(locale, localeutil.Default)},
 	})
 	req.Header().Set(serviceNameHeader, serviceName)
 	resp, err := c.client.BatchResolveText(ctx, req)
