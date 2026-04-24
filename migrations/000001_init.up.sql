@@ -12,15 +12,15 @@ BEGIN
     ELSE
         -- Verify uuid-ossp
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'uuid-ossp') THEN
-             RAISE NOTICE 'Extension "uuid-ossp" not found and user % does not have permissions to create it.', current_user;
+             RAISE EXCEPTION 'Extension "uuid-ossp" is required before running feed init schema as user %.', current_user;
         END IF;
         -- Verify postgis
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') THEN
-             RAISE NOTICE 'Extension "postgis" not found and user % does not have permissions to create it.', current_user;
+             RAISE EXCEPTION 'Extension "postgis" is required before running feed init schema as user %.', current_user;
         END IF;
         -- Verify vector
         IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
-             RAISE NOTICE 'Extension "vector" not found and user % does not have permissions to create it.', current_user;
+             RAISE EXCEPTION 'Extension "vector" is required before running feed init schema as user %.', current_user;
         END IF;
     END IF;
 END $$;
@@ -331,3 +331,13 @@ BEGIN
     LIMIT limit_count;
 END;
 $$ LANGUAGE plpgsql;
+
+CREATE TABLE IF NOT EXISTS feed_consumed_events (
+    event_id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    content_id UUID,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_feed_consumed_events_content_processed
+    ON feed_consumed_events(content_id, processed_at DESC);
