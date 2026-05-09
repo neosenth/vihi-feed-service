@@ -417,6 +417,19 @@ func (c *Config) Validate() error {
 	if c.FeedML.DebugScoreBreakdownSampling < 0 || c.FeedML.DebugScoreBreakdownSampling > 1 {
 		return fmt.Errorf("FEED_ML_DEBUG_SCORE_BREAKDOWN_SAMPLE_RATE must be between 0 and 1")
 	}
+	if c.FeedML.Enabled {
+		if c.FeedML.Port < 1 || c.FeedML.Port > 65535 {
+			return fmt.Errorf("FEED_ML_PORT must be 1-65535")
+		}
+		feedMLAddr := c.FeedML.Addr()
+		if err := mustBeValidURL("FEED_ML_HOST", feedMLAddr); err != nil {
+			return err
+		}
+		parsed, _ := url.Parse(feedMLAddr)
+		if _, inCluster := os.LookupEnv("KUBERNETES_SERVICE_HOST"); inCluster && parsed != nil && isLoopbackHost(parsed.Hostname()) {
+			return fmt.Errorf("FEED_ML_HOST cannot use a loopback host when running in Kubernetes")
+		}
+	}
 	for name, value := range map[string]int{
 		"FEED_ML_ROLLOUT_PERCENT_FYP":       c.FeedML.RolloutPercentFYP,
 		"FEED_ML_ROLLOUT_PERCENT_FOLLOWING": c.FeedML.RolloutPercentFollowing,
@@ -454,7 +467,33 @@ func (c *RedisConfig) GetAddr() string {
 
 // FeedMLAddr returns the Feed ML service address
 func (c *FeedMLConfig) Addr() string {
-	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+	host := strings.TrimSpace(c.Host)
+	if host == "" {
+		host = "localhost"
+	}
+
+	if strings.Contains(host, "://") {
+		parsed, err := url.Parse(host)
+		if err != nil {
+			return host
+		}
+		if parsed.Host == "" {
+			return host
+		}
+		if parsed.Port() == "" && c.Port > 0 {
+			parsed.Host = net.JoinHostPort(parsed.Hostname(), strconv.Itoa(c.Port))
+		}
+		parsed.Path = strings.TrimRight(parsed.Path, "/")
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		return strings.TrimRight(parsed.String(), "/")
+	}
+
+	hostPort := host
+	if _, _, err := net.SplitHostPort(host); err != nil && c.Port > 0 {
+		hostPort = net.JoinHostPort(host, strconv.Itoa(c.Port))
+	}
+	return "http://" + hostPort
 }
 
 // Helper functions
