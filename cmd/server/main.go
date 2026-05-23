@@ -14,6 +14,7 @@ import (
 
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/accountdeletion"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
@@ -109,6 +110,15 @@ func main() {
 	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, contentScoreRepo, contentClient, feedRepo, feedCache)
 	eventsConsumer.Start()
 	defer eventsConsumer.Stop()
+	deletionWorkerCtx, deletionWorkerCancel := context.WithCancel(context.Background())
+	defer deletionWorkerCancel()
+	deletionWorker := accountdeletion.NewWorker(db, feedCache, cfg.NATS.Servers, cfg.NATS.AuthToken, cfg.NATS.SubjectUserEvents)
+	if err := deletionWorker.Start(deletionWorkerCtx); err != nil {
+		log.Printf("Account deletion worker disabled: %v", err)
+	} else {
+		defer deletionWorker.Stop()
+		log.Println("Account deletion worker started")
+	}
 
 	// Initialize user client for following feed (InternalUserService.GetFollowing)
 	var feedUserClient *userclient.Client
