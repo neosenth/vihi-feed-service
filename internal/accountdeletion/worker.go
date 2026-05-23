@@ -3,6 +3,7 @@ package accountdeletion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -18,6 +19,7 @@ const (
 	eventTypePurgeRequested   = "vihi.user.account_deletion.purge_requested"
 	eventTypeCleanupCompleted = "vihi.user.account_deletion.cleanup_completed"
 	serviceName               = "feed"
+	userEventsStream          = "USER_CHAT_EVENTS"
 )
 
 type Cache interface {
@@ -62,20 +64,14 @@ func (w *Worker) Start(ctx context.Context) error {
 		nc.Close()
 		return fmt.Errorf("jetstream: %w", err)
 	}
-	sub, err := js.Subscribe(w.subject, func(msg *nats.Msg) {
-		if err := w.handleMessage(ctx, js, msg); err != nil {
-			log.Printf("account deletion feed cleanup failed: %v", err)
-			_ = msg.Nak()
-			return
-		}
-		_ = msg.Ack()
-	}, nats.Durable(w.durable), nats.ManualAck(), nats.DeliverNew(), nats.AckWait(60*time.Second))
+	sub, err := js.PullSubscribe(w.subject, w.durable, nats.BindStream(userEventsStream), nats.ManualAck())
 	if err != nil {
 		nc.Close()
 		return fmt.Errorf("subscribe: %w", err)
 	}
 	w.nc = nc
 	w.sub = sub
+	go w.run(ctx, js)
 	go func() {
 		<-ctx.Done()
 		w.Stop()
@@ -89,6 +85,54 @@ func (w *Worker) Stop() {
 	}
 	if w.nc != nil {
 		w.nc.Close()
+	}
+}
+
+func (w *Worker) run(ctx context.Context, js nats.JetStreamContext) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, time.Second)
+		msgs, err := w.sub.Fetch(1, nats.Context(fetchCtx))
+		cancel()
+		if err != nil {
+			if errors.Is(err, nats.ErrTimeout) || strings.Contains(err.Error(), "timeout") {
+				continue
+			}
+			log.Printf("account deletion fetch failed: %v", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		for _, msg := range msgs {
+			done := make(chan struct{})
+			go keepMessageInProgress(ctx, msg, done)
+			err := w.handleMessage(ctx, js, msg)
+			close(done)
+			if err != nil {
+				log.Printf("account deletion feed cleanup failed: %v", err)
+				_ = msg.Nak()
+				continue
+			}
+			_ = msg.Ack()
+		}
+	}
+}
+
+func keepMessageInProgress(ctx context.Context, msg *nats.Msg, done <-chan struct{}) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-ticker.C:
+			_ = msg.InProgress()
+		}
 	}
 }
 
