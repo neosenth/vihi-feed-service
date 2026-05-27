@@ -122,7 +122,7 @@ const (
 	discoverySettingsCacheTTL             = 2 * time.Minute
 	discoverCacheTTL                      = 2 * time.Minute
 	defaultGigRadiusKm              int32 = 50
-	discoverDataVersion                   = "v2"
+	discoverDataVersion                   = "v3"
 )
 
 type ResolvedViewerLocation struct {
@@ -1059,11 +1059,15 @@ func (s *FeedService) buildDiscoverHome(
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
 		sections = append(sections, section)
 	}
-	if section, _ := s.buildVideosDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, discoverHomeLimit(requestedPageSize, discoverVideosLimit)); len(section.FeedItems) > 0 {
-		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, settings, rankingLoc)
-		section.FeedItems = rerankOutcome.Items
+
+	videosLimit := discoverHomeLimit(requestedPageSize, discoverVideosLimit)
+	videosSection, _ := s.buildVideosDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, videosLimit)
+	videosSection = s.fillDiscoverVideosSection(ctx, userID, videosSection, candidates, rankingLoc, videosLimit)
+	if len(videosSection.FeedItems) > 0 {
+		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, videosSection.Type, videosSection.FeedItems, settings, rankingLoc)
+		videosSection.FeedItems = rerankOutcome.Items
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
-		sections = append(sections, section)
+		sections = append(sections, videosSection)
 	}
 
 	peopleSection, _ := s.buildPeopleDiscoverSection(ctx, userID, candidates, discoverHomeLimit(requestedPageSize, discoverPeopleLimit))
@@ -1389,6 +1393,60 @@ func (s *FeedService) buildVideosDiscoverSection(ctx context.Context, userID uui
 		HasMore:   total > int64(len(items)),
 		FeedItems: items,
 	}, total
+}
+
+func (s *FeedService) fillDiscoverVideosSection(ctx context.Context, userID uuid.UUID, section models.DiscoverSection, candidates []models.FeedContent, rankingLoc *models.Location, limit int) models.DiscoverSection {
+	if limit <= 0 || len(section.FeedItems) >= limit {
+		return section
+	}
+
+	existing := make(map[string]struct{}, len(section.FeedItems))
+	for _, item := range section.FeedItems {
+		key := discoverFeedContentKey(item)
+		if key == "" {
+			continue
+		}
+		existing[key] = struct{}{}
+	}
+
+	totalMediaCandidates := 0
+	fallback := make([]models.FeedContent, 0, len(candidates))
+	for _, candidate := range candidates {
+		if !isDiscoverMediaCandidate(candidate) {
+			continue
+		}
+		totalMediaCandidates++
+		key := discoverFeedContentKey(candidate)
+		if key != "" {
+			if _, exists := existing[key]; exists {
+				continue
+			}
+		}
+		fallback = append(fallback, candidate)
+	}
+	if len(fallback) == 0 {
+		return section
+	}
+
+	fallback = append([]models.FeedContent(nil), fallback...)
+	fallback = s.rankFeedItems(ctx, fallback, userID, rankingLoc, nil)
+	remaining := limit - len(section.FeedItems)
+	if len(fallback) > remaining {
+		fallback = fallback[:remaining]
+	}
+	section.FeedItems = append(section.FeedItems, fallback...)
+	section.HasMore = totalMediaCandidates > len(section.FeedItems)
+	return section
+}
+
+func discoverFeedContentKey(item models.FeedContent) string {
+	if strings.TrimSpace(item.ContentID) != "" {
+		return strings.TrimSpace(item.ContentID)
+	}
+	if item.HeroMediaAssetID != uuid.Nil {
+		return item.HeroMediaAssetID.String()
+	}
+	return ""
 }
 
 func (s *FeedService) buildPeopleDiscoverSection(ctx context.Context, viewerID uuid.UUID, candidates []models.FeedContent, limit int) (models.DiscoverSection, int64) {
