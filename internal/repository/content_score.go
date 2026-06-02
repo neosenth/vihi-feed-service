@@ -17,6 +17,15 @@ type ContentScoreRepository struct {
 	db *sqlx.DB
 }
 
+const contentScoreSelectColumns = `
+	content_id, view_count, like_count, comment_count, share_count, bookmark_count,
+	engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
+	hourly_views, hourly_engagements, quality_score,
+	latitude, longitude,
+	passive_geo_latitude, passive_geo_longitude, passive_geo_city, passive_geo_country, passive_geo_country_code,
+	creator_id, created_at, updated_at
+`
+
 type ProjectionSeedOutcome string
 
 const (
@@ -33,13 +42,10 @@ func NewContentScoreRepository(db *sqlx.DB) *ContentScoreRepository {
 func (r *ContentScoreRepository) GetContentScore(ctx context.Context, contentID uuid.UUID) (*models.ContentScore, error) {
 	var score models.ContentScore
 	query := `
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at
-		FROM content_scores
-		WHERE content_id = $1
-	`
+			SELECT ` + contentScoreSelectColumns + `
+			FROM content_scores
+			WHERE content_id = $1
+		`
 	err := r.db.GetContext(ctx, &score, query, contentID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -57,12 +63,9 @@ func (r *ContentScoreRepository) GetContentScores(ctx context.Context, contentID
 	}
 
 	query, args, err := sqlx.In(`
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at
-		FROM content_scores
-		WHERE content_id IN (?)
+			SELECT `+contentScoreSelectColumns+`
+			FROM content_scores
+			WHERE content_id IN (?)
 	`, contentIDs)
 	if err != nil {
 		return nil, err
@@ -101,19 +104,44 @@ func (r *ContentScoreRepository) SeedContentProjection(ctx context.Context, scor
 	}
 
 	query := `
-		INSERT INTO content_scores (
-			content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-			quality_score, creator_id, created_at
-		) VALUES (
-			$1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6),
-			$7, $8, $9
-		)
-		ON CONFLICT (content_id) DO UPDATE SET
-			creator_id = COALESCE(content_scores.creator_id, EXCLUDED.creator_id),
-			created_at = LEAST(content_scores.created_at, EXCLUDED.created_at),
-			quality_score = GREATEST(content_scores.quality_score, EXCLUDED.quality_score),
-			updated_at = NOW()
-	`
+			INSERT INTO content_scores (
+				content_id, view_count, like_count, comment_count, share_count, bookmark_count,
+				quality_score, creator_id, created_at,
+				latitude, longitude, location,
+				passive_geo_latitude, passive_geo_longitude, passive_geo_location,
+				passive_geo_city, passive_geo_country, passive_geo_country_code
+			) VALUES (
+				$1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6),
+				$7, $8, $9,
+				$10, $11,
+				CASE
+					WHEN $10::double precision IS NOT NULL AND $11::double precision IS NOT NULL
+					THEN ST_SetSRID(ST_MakePoint($11, $10), 4326)::GEOGRAPHY
+					ELSE NULL
+				END,
+				$12, $13,
+				CASE
+					WHEN $12::double precision IS NOT NULL AND $13::double precision IS NOT NULL
+					THEN ST_SetSRID(ST_MakePoint($13, $12), 4326)::GEOGRAPHY
+					ELSE NULL
+				END,
+				$14, $15, $16
+			)
+			ON CONFLICT (content_id) DO UPDATE SET
+				creator_id = COALESCE(content_scores.creator_id, EXCLUDED.creator_id),
+				created_at = LEAST(content_scores.created_at, EXCLUDED.created_at),
+				quality_score = GREATEST(content_scores.quality_score, EXCLUDED.quality_score),
+				latitude = COALESCE(EXCLUDED.latitude, content_scores.latitude),
+				longitude = COALESCE(EXCLUDED.longitude, content_scores.longitude),
+				location = COALESCE(EXCLUDED.location, content_scores.location),
+				passive_geo_latitude = COALESCE(EXCLUDED.passive_geo_latitude, content_scores.passive_geo_latitude),
+				passive_geo_longitude = COALESCE(EXCLUDED.passive_geo_longitude, content_scores.passive_geo_longitude),
+				passive_geo_location = COALESCE(EXCLUDED.passive_geo_location, content_scores.passive_geo_location),
+				passive_geo_city = COALESCE(EXCLUDED.passive_geo_city, content_scores.passive_geo_city),
+				passive_geo_country = COALESCE(EXCLUDED.passive_geo_country, content_scores.passive_geo_country),
+				passive_geo_country_code = COALESCE(EXCLUDED.passive_geo_country_code, content_scores.passive_geo_country_code),
+				updated_at = NOW()
+		`
 	_, err = r.db.ExecContext(
 		ctx,
 		query,
@@ -126,6 +154,13 @@ func (r *ContentScoreRepository) SeedContentProjection(ctx context.Context, scor
 		score.QualityScore,
 		score.CreatorID,
 		createdAt,
+		score.Latitude,
+		score.Longitude,
+		score.PassiveGeoLatitude,
+		score.PassiveGeoLongitude,
+		score.PassiveGeoCity,
+		score.PassiveGeoCountry,
+		score.PassiveGeoCountryCode,
 	)
 	if err != nil {
 		return "", err
@@ -250,13 +285,10 @@ func (r *ContentScoreRepository) ListRecentContentIDs(ctx context.Context, limit
 
 func (r *ContentScoreRepository) GetTopContentsByQuality(ctx context.Context, limit int) ([]models.ContentScore, error) {
 	query := `
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at
-		FROM content_scores
-		WHERE quality_score > 0
-		ORDER BY quality_score DESC
+			SELECT ` + contentScoreSelectColumns + `
+			FROM content_scores
+			WHERE quality_score > 0
+			ORDER BY quality_score DESC
 		LIMIT $1
 	`
 	var scores []models.ContentScore
@@ -266,24 +298,38 @@ func (r *ContentScoreRepository) GetTopContentsByQuality(ctx context.Context, li
 
 func (r *ContentScoreRepository) GetNearbyContents(ctx context.Context, lat, lng float64, radiusKm float64, limit int) ([]models.ContentScore, error) {
 	query := `
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at,
-		       ST_Distance(
-		           location,
-		           ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY
-		       ) / 1000.0 as distance_km
-		FROM content_scores
-		WHERE location IS NOT NULL
-		  AND ST_DWithin(
-		      location,
-		      ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY,
-		      $3 * 1000
-		  )
-		ORDER BY distance_km ASC, quality_score DESC
-		LIMIT $4
-	`
+			SELECT *
+			FROM (
+				SELECT ` + contentScoreSelectColumns + `,
+				       ST_Distance(
+				           location,
+				           ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY
+				       ) / 1000.0 as distance_km
+				FROM content_scores
+				WHERE location IS NOT NULL
+				  AND ST_DWithin(
+				      location,
+				      ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY,
+				      $3 * 1000
+				  )
+				UNION ALL
+				SELECT ` + contentScoreSelectColumns + `,
+				       ST_Distance(
+				           passive_geo_location,
+				           ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY
+				       ) / 1000.0 as distance_km
+				FROM content_scores
+				WHERE location IS NULL
+				  AND passive_geo_location IS NOT NULL
+				  AND ST_DWithin(
+				      passive_geo_location,
+				      ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY,
+				      $3 * 1000
+				  )
+			) ranked
+			ORDER BY distance_km ASC, quality_score DESC
+			LIMIT $4
+		`
 	var scores []models.ContentScore
 	err := r.db.SelectContext(ctx, &scores, query, lat, lng, radiusKm, limit)
 	return scores, err
@@ -295,12 +341,9 @@ func (r *ContentScoreRepository) GetContentsByCreators(ctx context.Context, crea
 	}
 
 	query, args, err := sqlx.In(`
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at
-		FROM content_scores
-		WHERE creator_id IN (?)
+			SELECT `+contentScoreSelectColumns+`
+			FROM content_scores
+			WHERE creator_id IN (?)
 		ORDER BY created_at DESC
 		LIMIT ?
 	`, creatorIDs, limit)

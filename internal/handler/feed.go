@@ -783,7 +783,7 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 			VisibilityState:    v.VisibilityState,
 			CreatorId:          v.CreatorID.String(),
 			Location:           locationToProto(v.Location),
-			DistanceKm:         v.DistanceKm,
+			DistanceKm:         publicDistanceKm(v),
 			ViewCount:          v.ViewCount,
 			LikeCount:          v.LikeCount,
 			CommentCount:       v.CommentCount,
@@ -845,6 +845,13 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 		}
 	}
 	return result
+}
+
+func publicDistanceKm(video models.FeedContent) float64 {
+	if video.GigSummary != nil || strings.EqualFold(strings.TrimSpace(video.ContentType), "gig_post") {
+		return video.DistanceKm
+	}
+	return 0
 }
 
 func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {

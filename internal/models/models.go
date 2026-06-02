@@ -160,25 +160,31 @@ type TrendingContent struct {
 
 // ContentScore represents aggregated engagement metrics for a content item.
 type ContentScore struct {
-	ContentID          uuid.UUID       `db:"content_id"`
-	ViewCount          int64           `db:"view_count"`
-	LikeCount          int64           `db:"like_count"`
-	CommentCount       int64           `db:"comment_count"`
-	ShareCount         int64           `db:"share_count"`
-	BookmarkCount      int64           `db:"bookmark_count"`
-	EngagementRate     float64         `db:"engagement_rate"`
-	CompletionRate     float64         `db:"completion_rate"`
-	AvgWatchPercentage float64         `db:"avg_watch_percentage"`
-	SkipRate           float64         `db:"skip_rate"`
-	HourlyViews        float64         `db:"hourly_views"`
-	HourlyEngagements  float64         `db:"hourly_engagements"`
-	QualityScore       float64         `db:"quality_score"`
-	Latitude           sql.NullFloat64 `db:"latitude"`
-	Longitude          sql.NullFloat64 `db:"longitude"`
-	Embedding          Float32Vector   `db:"embedding"`
-	CreatorID          uuid.UUID       `db:"creator_id"`
-	CreatedAt          time.Time       `db:"created_at"`
-	UpdatedAt          time.Time       `db:"updated_at"`
+	ContentID             uuid.UUID       `db:"content_id"`
+	ViewCount             int64           `db:"view_count"`
+	LikeCount             int64           `db:"like_count"`
+	CommentCount          int64           `db:"comment_count"`
+	ShareCount            int64           `db:"share_count"`
+	BookmarkCount         int64           `db:"bookmark_count"`
+	EngagementRate        float64         `db:"engagement_rate"`
+	CompletionRate        float64         `db:"completion_rate"`
+	AvgWatchPercentage    float64         `db:"avg_watch_percentage"`
+	SkipRate              float64         `db:"skip_rate"`
+	HourlyViews           float64         `db:"hourly_views"`
+	HourlyEngagements     float64         `db:"hourly_engagements"`
+	QualityScore          float64         `db:"quality_score"`
+	Latitude              sql.NullFloat64 `db:"latitude"`
+	Longitude             sql.NullFloat64 `db:"longitude"`
+	PassiveGeoLatitude    sql.NullFloat64 `db:"passive_geo_latitude"`
+	PassiveGeoLongitude   sql.NullFloat64 `db:"passive_geo_longitude"`
+	PassiveGeoCity        sql.NullString  `db:"passive_geo_city"`
+	PassiveGeoCountry     sql.NullString  `db:"passive_geo_country"`
+	PassiveGeoCountryCode sql.NullString  `db:"passive_geo_country_code"`
+	DistanceKm            sql.NullFloat64 `db:"distance_km"`
+	Embedding             Float32Vector   `db:"embedding"`
+	CreatorID             uuid.UUID       `db:"creator_id"`
+	CreatedAt             time.Time       `db:"created_at"`
+	UpdatedAt             time.Time       `db:"updated_at"`
 }
 
 // UserEngagementProfile represents aggregated user preferences
@@ -231,6 +237,7 @@ type FeedContent struct {
 	CreatorID          uuid.UUID
 	Creator            *CreatorSummary
 	Location           *Location
+	RankLocation       *Location `json:"-"`
 	DistanceKm         float64
 	ViewCount          int64
 	LikeCount          int64

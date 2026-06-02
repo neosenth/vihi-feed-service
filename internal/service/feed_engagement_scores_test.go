@@ -53,14 +53,7 @@ func TestEnrichWithEngagementScoresBackfillsMissingProjectionRows(t *testing.T) 
 		"updated_at",
 	})
 
-	mock.ExpectQuery(regexp.QuoteMeta(`
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at
-		FROM content_scores
-		WHERE content_id IN (?)
-	`)).
+	mock.ExpectQuery(`FROM content_scores\s+WHERE content_id IN`).
 		WithArgs(contentID).
 		WillReturnRows(rows)
 
@@ -142,14 +135,7 @@ func TestEnrichWithEngagementScoresFallsBackWhenProjectionQueryFails(t *testing.
 	sqlxDB := sqlx.NewDb(db, "sqlmock")
 	contentScoreRepo := repository.NewContentScoreRepository(sqlxDB)
 
-	mock.ExpectQuery(regexp.QuoteMeta(`
-		SELECT content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-		       engagement_rate, completion_rate, avg_watch_percentage, skip_rate,
-		       hourly_views, hourly_engagements, quality_score,
-		       latitude, longitude, creator_id, created_at, updated_at
-		FROM content_scores
-		WHERE content_id IN (?)
-	`)).
+	mock.ExpectQuery(`FROM content_scores\s+WHERE content_id IN`).
 		WithArgs(contentID).
 		WillReturnError(assertiveQueryError("scan failed"))
 

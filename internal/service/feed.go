@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -643,7 +644,7 @@ func (s *FeedService) GetNearbyFeed(ctx context.Context, userID uuid.UUID, loc *
 	for _, score := range scores {
 		video := s.contentScoreToFeedContent(&score, models.FeedReasonNearby)
 		// Calculate distance
-		if score.Latitude.Valid && score.Longitude.Valid {
+		if shouldExposeExactDistance(video) && score.Latitude.Valid && score.Longitude.Valid {
 			video.DistanceKm = haversineDistance(loc.Latitude, loc.Longitude, score.Latitude.Float64, score.Longitude.Float64)
 		}
 		candidates = append(candidates, video)
@@ -2830,6 +2831,15 @@ func (s *FeedService) contentScoreToFeedContent(score *models.ContentScore, reas
 			Latitude:  score.Latitude.Float64,
 			Longitude: score.Longitude.Float64,
 		}
+		video.RankLocation = video.Location
+	} else if score.PassiveGeoLatitude.Valid && score.PassiveGeoLongitude.Valid {
+		video.RankLocation = &models.Location{
+			Latitude:    score.PassiveGeoLatitude.Float64,
+			Longitude:   score.PassiveGeoLongitude.Float64,
+			City:        nullStringValue(score.PassiveGeoCity),
+			Country:     nullStringValue(score.PassiveGeoCountry),
+			CountryCode: nullStringValue(score.PassiveGeoCountryCode),
+		}
 	}
 	return video
 }
@@ -3161,7 +3171,7 @@ func locationPolicySettings(settings models.FeedDiscoverySettings, resolvedLoc *
 func (s *FeedService) applyViewerDistances(videos []models.FeedContent, viewerLoc *models.Location) int {
 	populated := 0
 	for i := range videos {
-		if viewerLoc == nil || videos[i].Location == nil || !isValidLocation(videos[i].Location) {
+		if viewerLoc == nil || !shouldExposeExactDistance(videos[i]) || videos[i].Location == nil || !isValidLocation(videos[i].Location) {
 			videos[i].DistanceKm = 0
 			continue
 		}
@@ -3261,11 +3271,13 @@ func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedCon
 			score += engagementRate * s.config.EngagementWeight * 100
 		}
 
-		// Location score
-		if loc != nil && videos[i].Location != nil {
+		// Location score. Passive rank geo is internal-only and must not populate public distances.
+		if itemLoc, exposeDistance := rankingLocationForFeedItem(videos[i]); loc != nil && itemLoc != nil {
 			dist := videos[i].DistanceKm
-			if dist == 0 && isFiniteCoordinate(videos[i].Location.Latitude) && isFiniteCoordinate(videos[i].Location.Longitude) {
-				dist = haversineDistance(loc.Latitude, loc.Longitude, videos[i].Location.Latitude, videos[i].Location.Longitude)
+			if !exposeDistance || dist == 0 {
+				dist = haversineDistance(loc.Latitude, loc.Longitude, itemLoc.Latitude, itemLoc.Longitude)
+			}
+			if exposeDistance {
 				videos[i].DistanceKm = dist
 			}
 			locationComponent = locationScore(dist)
@@ -3317,10 +3329,31 @@ func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedCon
 		if videos[j].FeedReason != nil {
 			jScore = videos[j].FeedReason.Scores["total"]
 		}
-		return jScore > iScore
+		return iScore > jScore
 	})
 
 	return videos
+}
+
+func rankingLocationForFeedItem(video models.FeedContent) (*models.Location, bool) {
+	if video.Location != nil && isValidLocation(video.Location) {
+		return video.Location, shouldExposeExactDistance(video)
+	}
+	if video.RankLocation != nil && isValidLocation(video.RankLocation) {
+		return video.RankLocation, false
+	}
+	return nil, false
+}
+
+func shouldExposeExactDistance(video models.FeedContent) bool {
+	return video.GigSummary != nil || strings.EqualFold(strings.TrimSpace(video.ContentType), "gig_post")
+}
+
+func nullStringValue(value sql.NullString) string {
+	if !value.Valid {
+		return ""
+	}
+	return strings.TrimSpace(value.String)
 }
 
 func (s *FeedService) rankFollowingItems(videos []models.FeedContent) []models.FeedContent {

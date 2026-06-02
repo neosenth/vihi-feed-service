@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	"github.com/google/uuid"
@@ -653,6 +654,38 @@ func TestCoarseIPLocationDoesNotPopulatePreciseDistanceOrStrictNearbyFilter(t *t
 		if item.DistanceKm != 0 {
 			t.Fatalf("expected IP coarse location not to populate exact distance badges, got %f", item.DistanceKm)
 		}
+	}
+}
+
+func TestPassiveRankLocationScoresWithoutPublicLocationOrDistance(t *testing.T) {
+	svc := &FeedService{config: &config.FeedSettings{LocationWeight: 1}}
+	viewerLoc := &models.Location{Latitude: 12.9716, Longitude: 77.5946}
+	now := time.Now()
+	candidates := []models.FeedContent{
+		{
+			ContentID:    "passive-ranked",
+			ContentType:  "video_post",
+			RankLocation: &models.Location{Latitude: 12.9716, Longitude: 77.5946},
+			CreatedAt:    now,
+			FeedReason:   &models.FeedReason{Scores: map[string]float64{}},
+		},
+		{
+			ContentID:   "no-location",
+			ContentType: "video_post",
+			CreatedAt:   now,
+			FeedReason:  &models.FeedReason{Scores: map[string]float64{}},
+		},
+	}
+
+	ranked := svc.rankFeedItems(context.Background(), candidates, uuid.New(), viewerLoc, nil)
+	if ranked[0].ContentID != "passive-ranked" {
+		t.Fatalf("expected passive rank geo to improve ranking, got first item %q", ranked[0].ContentID)
+	}
+	if ranked[0].Location != nil {
+		t.Fatalf("expected passive rank geo not to populate public location, got %+v", ranked[0].Location)
+	}
+	if ranked[0].DistanceKm != 0 {
+		t.Fatalf("expected passive rank geo not to populate exact distance, got %f", ranked[0].DistanceKm)
 	}
 }
 

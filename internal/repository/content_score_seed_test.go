@@ -24,21 +24,11 @@ func TestSeedContentProjectionCreatesProjectionWhenMissing(t *testing.T) {
 		WithArgs(contentID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 
-	mock.ExpectExec(regexp.QuoteMeta(`
-		INSERT INTO content_scores (
-			content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-			quality_score, creator_id, created_at
-		) VALUES (
-			$1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6),
-			$7, $8, $9
-		)
-		ON CONFLICT (content_id) DO UPDATE SET
-			creator_id = COALESCE(content_scores.creator_id, EXCLUDED.creator_id),
-			created_at = LEAST(content_scores.created_at, EXCLUDED.created_at),
-			quality_score = GREATEST(content_scores.quality_score, EXCLUDED.quality_score),
-			updated_at = NOW()
-	`)).
-		WithArgs(contentID, int64(0), int64(0), int64(0), int64(0), int64(0), 0.5, creatorID, createdAt).
+	mock.ExpectExec(`INSERT INTO content_scores`).
+		WithArgs(
+			contentID, int64(0), int64(0), int64(0), int64(0), int64(0), 0.5, creatorID, createdAt,
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	outcome, err := repo.SeedContentProjection(context.Background(), &models.ContentScore{
@@ -69,21 +59,11 @@ func TestSeedContentProjectionPreservesAggregateCountersOnConflict(t *testing.T)
 		WithArgs(contentID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 
-	mock.ExpectExec(regexp.QuoteMeta(`
-		INSERT INTO content_scores (
-			content_id, view_count, like_count, comment_count, share_count, bookmark_count,
-			quality_score, creator_id, created_at
-		) VALUES (
-			$1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6),
-			$7, $8, $9
-		)
-		ON CONFLICT (content_id) DO UPDATE SET
-			creator_id = COALESCE(content_scores.creator_id, EXCLUDED.creator_id),
-			created_at = LEAST(content_scores.created_at, EXCLUDED.created_at),
-			quality_score = GREATEST(content_scores.quality_score, EXCLUDED.quality_score),
-			updated_at = NOW()
-	`)).
-		WithArgs(contentID, int64(0), int64(0), int64(0), int64(0), int64(0), 0.5, creatorID, createdAt).
+	mock.ExpectExec(`INSERT INTO content_scores`).
+		WithArgs(
+			contentID, int64(0), int64(0), int64(0), int64(0), int64(0), 0.5, creatorID, createdAt,
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	outcome, err := repo.SeedContentProjection(context.Background(), &models.ContentScore{

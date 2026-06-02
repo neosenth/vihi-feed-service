@@ -2,9 +2,11 @@ package consumer
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,19 @@ type subjectSubscription struct {
 	sub     *nats.Subscription
 	subject string
 	durable string
+}
+
+type contentLifecycleLocationPayload struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type contentLifecyclePassiveRankGeoPayload struct {
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
+	City        string  `json:"city"`
+	Country     string  `json:"country"`
+	CountryCode string  `json:"country_code"`
 }
 
 // contentScoreUpdater is the minimal counter/projection contract needed by the consumer.
@@ -456,10 +471,12 @@ func (c *EventsConsumer) handleVideoDeletedEvent(ctx context.Context, data json.
 
 func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {
 	var event struct {
-		ContentID       string `json:"content_id"`
-		CreatorID       string `json:"creator_id"`
-		State           string `json:"state"`
-		UpdatedAtUnixMs int64  `json:"updated_at_unix_ms"`
+		ContentID        string                                 `json:"content_id"`
+		CreatorID        string                                 `json:"creator_id"`
+		State            string                                 `json:"state"`
+		SelectedLocation *contentLifecycleLocationPayload       `json:"selected_location"`
+		PassiveRankGeo   *contentLifecyclePassiveRankGeoPayload `json:"passive_rank_geo"`
+		UpdatedAtUnixMs  int64                                  `json:"updated_at_unix_ms"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
@@ -500,13 +517,16 @@ func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventI
 		var outcome repository.ProjectionSeedOutcome
 		applied, err := c.contentScoreRepo.ApplyEventOnce(ctx, eventID, eventType, &contentID, func() error {
 			var seedErr error
-			outcome, seedErr = c.contentScoreRepo.SeedContentProjection(ctx, &models.ContentScore{
+			score := &models.ContentScore{
 				ContentID:      contentID,
 				CreatorID:      creatorID,
 				CreatedAt:      createdAt,
 				QualityScore:   0.5,
 				EngagementRate: 0,
-			})
+			}
+			applySelectedLocationToScore(score, event.SelectedLocation)
+			applyPassiveRankGeoToScore(score, event.PassiveRankGeo)
+			outcome, seedErr = c.contentScoreRepo.SeedContentProjection(ctx, score)
 			return seedErr
 		})
 		if err != nil {
@@ -521,6 +541,34 @@ func (c *EventsConsumer) handleContentLifecycleEvent(ctx context.Context, eventI
 	default:
 		return nil
 	}
+}
+
+func applySelectedLocationToScore(score *models.ContentScore, location *contentLifecycleLocationPayload) {
+	if score == nil || location == nil || !validLifecycleCoordinate(location.Latitude, -90, 90) || !validLifecycleCoordinate(location.Longitude, -180, 180) {
+		return
+	}
+	score.Latitude = sql.NullFloat64{Float64: location.Latitude, Valid: true}
+	score.Longitude = sql.NullFloat64{Float64: location.Longitude, Valid: true}
+}
+
+func applyPassiveRankGeoToScore(score *models.ContentScore, geo *contentLifecyclePassiveRankGeoPayload) {
+	if score == nil || geo == nil || !validLifecycleCoordinate(geo.Latitude, -90, 90) || !validLifecycleCoordinate(geo.Longitude, -180, 180) {
+		return
+	}
+	score.PassiveGeoLatitude = sql.NullFloat64{Float64: geo.Latitude, Valid: true}
+	score.PassiveGeoLongitude = sql.NullFloat64{Float64: geo.Longitude, Valid: true}
+	score.PassiveGeoCity = nullString(geo.City)
+	score.PassiveGeoCountry = nullString(geo.Country)
+	score.PassiveGeoCountryCode = nullString(geo.CountryCode)
+}
+
+func validLifecycleCoordinate(value, minValue, maxValue float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= minValue && value <= maxValue
+}
+
+func nullString(value string) sql.NullString {
+	value = strings.TrimSpace(value)
+	return sql.NullString{String: value, Valid: value != ""}
 }
 
 func logLifecycleProjectionSeed(eventType string, contentID uuid.UUID, eventID, outcome string) {

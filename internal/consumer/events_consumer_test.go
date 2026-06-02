@@ -307,6 +307,76 @@ func TestHandleContentLifecycleEvent_PublishedUpsertsProjectionOnce(t *testing.T
 	}
 }
 
+func TestHandleContentLifecycleEvent_PublishedStoresSelectedLocationProjection(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
+	creatorID := uuid.New()
+	payload, err := json.Marshal(map[string]any{
+		"content_id": contentID.String(),
+		"creator_id": creatorID.String(),
+		"selected_location": map[string]any{
+			"latitude":  12.9716,
+			"longitude": 77.5946,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleContentLifecycleEvent(context.Background(), "evt-publish-selected", "content.published", payload); err != nil {
+		t.Fatalf("handleContentLifecycleEvent returned error: %v", err)
+	}
+	if len(repo.upsertedScores) != 1 {
+		t.Fatalf("expected one upserted score, got %d", len(repo.upsertedScores))
+	}
+	score := repo.upsertedScores[0]
+	if !score.Latitude.Valid || !score.Longitude.Valid {
+		t.Fatalf("expected selected location projection, got %+v", score)
+	}
+	if score.PassiveGeoLatitude.Valid || score.PassiveGeoLongitude.Valid {
+		t.Fatalf("expected passive geo to be empty, got %+v", score)
+	}
+}
+
+func TestHandleContentLifecycleEvent_PublishedStoresPassiveRankGeoProjection(t *testing.T) {
+	repo := &fakeContentScoreRepo{}
+	c := &EventsConsumer{contentScoreRepo: repo}
+	contentID := uuid.New()
+	creatorID := uuid.New()
+	payload, err := json.Marshal(map[string]any{
+		"content_id": contentID.String(),
+		"creator_id": creatorID.String(),
+		"passive_rank_geo": map[string]any{
+			"latitude":     19.076,
+			"longitude":    72.8777,
+			"city":         "Mumbai",
+			"country":      "India",
+			"country_code": "IN",
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	if err := c.handleContentLifecycleEvent(context.Background(), "evt-publish-passive", "content.published", payload); err != nil {
+		t.Fatalf("handleContentLifecycleEvent returned error: %v", err)
+	}
+	if len(repo.upsertedScores) != 1 {
+		t.Fatalf("expected one upserted score, got %d", len(repo.upsertedScores))
+	}
+	score := repo.upsertedScores[0]
+	if score.Latitude.Valid || score.Longitude.Valid {
+		t.Fatalf("expected selected location to be empty, got %+v", score)
+	}
+	if !score.PassiveGeoLatitude.Valid || !score.PassiveGeoLongitude.Valid {
+		t.Fatalf("expected passive rank geo projection, got %+v", score)
+	}
+	if !score.PassiveGeoCity.Valid || score.PassiveGeoCity.String != "Mumbai" {
+		t.Fatalf("expected passive city Mumbai, got %+v", score.PassiveGeoCity)
+	}
+}
+
 func TestHandleVideoCreatedEvent_SkipsDuplicateEventID(t *testing.T) {
 	repo := &fakeContentScoreRepo{}
 	contentID := uuid.New()
