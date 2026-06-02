@@ -34,6 +34,10 @@ func NewFeedHandler(feedService *service.FeedService, userClient *userclient.Cli
 // Ensure FeedHandler implements the interface
 var _ feedv1connect.FeedServiceHandler = (*FeedHandler)(nil)
 
+func gatewayGeoLocation(req connect.AnyRequest) *models.Location {
+	return middleware.TrustedGatewayGeoLocation(req)
+}
+
 // GetFeedItem returns one canonical FeedItem payload by content_id.
 func (h *FeedHandler) GetFeedItem(ctx context.Context, req *connect.Request[feedv1.GetFeedItemRequest]) (*connect.Response[feedv1.GetFeedItemResponse], error) {
 	contentID := strings.TrimSpace(req.Msg.ContentId)
@@ -69,7 +73,7 @@ func (h *FeedHandler) GetForYouFeed(ctx context.Context, req *connect.Request[fe
 
 	page, pageSize := extractPagination(req.Msg.Pagination)
 
-	videos, total, err := h.feedService.GetForYouFeed(ctx, userID, loc, page, pageSize, req.Msg.IncludeSeen)
+	videos, total, err := h.feedService.GetForYouFeed(ctx, userID, loc, gatewayGeoLocation(req), page, pageSize, req.Msg.IncludeSeen)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -109,7 +113,7 @@ func (h *FeedHandler) GetFollowingFeed(ctx context.Context, req *connect.Request
 		}
 	}
 
-	videos, total, hasNew, err := h.feedService.GetFollowingFeed(ctx, userID, followingIDs, loc, page, pageSize, req.Msg.IncludeSeen)
+	videos, total, hasNew, err := h.feedService.GetFollowingFeed(ctx, userID, followingIDs, loc, gatewayGeoLocation(req), page, pageSize, req.Msg.IncludeSeen)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -208,7 +212,7 @@ func (h *FeedHandler) GetDiscoverHome(ctx context.Context, req *connect.Request[
 	}
 
 	_, pageSize := extractPagination(req.Msg.Pagination)
-	home, err := h.feedService.GetDiscoverHome(ctx, userID, loc, pageSize)
+	home, err := h.feedService.GetDiscoverHome(ctx, userID, loc, gatewayGeoLocation(req), pageSize)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}
@@ -235,7 +239,7 @@ func (h *FeedHandler) GetDiscoverSection(ctx context.Context, req *connect.Reque
 		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
 	}
 	page, pageSize := extractPagination(req.Msg.Pagination)
-	sectionPage, err := h.feedService.GetDiscoverSection(ctx, userID, sectionType, loc, page, pageSize)
+	sectionPage, err := h.feedService.GetDiscoverSection(ctx, userID, sectionType, loc, gatewayGeoLocation(req), page, pageSize)
 	if err != nil {
 		return nil, errutil.ToConnectError(err)
 	}

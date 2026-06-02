@@ -201,6 +201,190 @@ func TestResolveEffectiveViewerLocation_IgnoresExpiredStoredLocation(t *testing.
 	}
 }
 
+func TestResolveEffectiveViewerLocation_RequestGPSBeatsStoredAndIP(t *testing.T) {
+	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
+	gatewayGeoLoc := &models.Location{Latitude: 37.7749, Longitude: -122.4194}
+	svc := &FeedService{
+		locationRepo: &fakeUserLocationRepository{
+			stored: &models.UserLocation{
+				UserID:    uuid.New(),
+				Latitude:  12.9716,
+				Longitude: 77.5946,
+				UpdatedAt: now.Add(-10 * time.Minute),
+			},
+		},
+		cache: &fakeFeedCache{},
+		now: func() time.Time {
+			return now
+		},
+	}
+
+	requestLoc := &models.Location{Latitude: 48.8566, Longitude: 2.3522}
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), requestLoc, gatewayGeoLoc)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveViewerLocationWithGatewayGeo returned error: %v", err)
+	}
+	if resolved == nil || resolved.Source != viewerLocationSourceRequest {
+		t.Fatalf("expected request GPS source, got %#v", resolved)
+	}
+}
+
+func TestResolveEffectiveViewerLocation_FreshStoredGPSBeatsIP(t *testing.T) {
+	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
+	gatewayGeoLoc := &models.Location{Latitude: 37.7749, Longitude: -122.4194}
+	svc := &FeedService{
+		locationRepo: &fakeUserLocationRepository{
+			stored: &models.UserLocation{
+				UserID:    uuid.New(),
+				Latitude:  12.9716,
+				Longitude: 77.5946,
+				UpdatedAt: now.Add(-10 * time.Minute),
+			},
+		},
+		cache: &fakeFeedCache{},
+		now: func() time.Time {
+			return now
+		},
+	}
+
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), nil, gatewayGeoLoc)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveViewerLocationWithGatewayGeo returned error: %v", err)
+	}
+	if resolved == nil || resolved.Source != viewerLocationSourceStored || !resolved.FreshForRanking {
+		t.Fatalf("expected fresh stored GPS source, got %#v", resolved)
+	}
+}
+
+func TestResolveEffectiveViewerLocation_GatewayGeoBeatsStaleStoredGPS(t *testing.T) {
+	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
+	gatewayGeoLoc := &models.Location{Latitude: 37.7749, Longitude: -122.4194}
+	repo := &fakeUserLocationRepository{
+		stored: &models.UserLocation{
+			UserID:    uuid.New(),
+			Latitude:  12.9716,
+			Longitude: 77.5946,
+			UpdatedAt: now.Add(-2 * time.Hour),
+		},
+	}
+	cache := &fakeFeedCache{}
+	svc := &FeedService{
+		locationRepo: repo,
+		cache:        cache,
+		now: func() time.Time {
+			return now
+		},
+	}
+
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), nil, gatewayGeoLoc)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveViewerLocationWithGatewayGeo returned error: %v", err)
+	}
+	if resolved == nil || resolved.Source != viewerLocationSourceIP || !resolved.FreshForRanking {
+		t.Fatalf("expected gateway geo source, got %#v", resolved)
+	}
+	if repo.upsertCalls != 0 || cache.setLocationCalls != 1 {
+		t.Fatalf("expected gateway geo resolution not to persist; repo writes=%d cache writes=%d", repo.upsertCalls, cache.setLocationCalls)
+	}
+}
+
+func TestResolveEffectiveViewerLocation_StaleStoredGPSUsedOnlyForNoticeWhenNoIP(t *testing.T) {
+	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
+	svc := &FeedService{
+		locationRepo: &fakeUserLocationRepository{
+			stored: &models.UserLocation{
+				UserID:    uuid.New(),
+				Latitude:  12.9716,
+				Longitude: 77.5946,
+				UpdatedAt: now.Add(-2 * time.Hour),
+			},
+		},
+		cache: &fakeFeedCache{},
+		now: func() time.Time {
+			return now
+		},
+	}
+
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), nil, nil)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveViewerLocationWithGatewayGeo returned error: %v", err)
+	}
+	if resolved == nil || resolved.Source != viewerLocationSourceStored || resolved.FreshForRanking {
+		t.Fatalf("expected stale stored GPS source, got %#v", resolved)
+	}
+	if freshRankingLocation(resolved) != nil {
+		t.Fatal("expected stale stored GPS not to be used for ranking")
+	}
+}
+
+func TestResolveEffectiveViewerLocation_RejectsInvalidGatewayGeo(t *testing.T) {
+	svc := &FeedService{
+		cache: &fakeFeedCache{},
+		now:   time.Now,
+	}
+
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), nil, &models.Location{
+		Latitude:  91,
+		Longitude: -122.4194,
+	})
+	if err != nil {
+		t.Fatalf("ResolveEffectiveViewerLocationWithGatewayGeo returned error: %v", err)
+	}
+	if resolved != nil {
+		t.Fatalf("expected invalid gateway geo to produce no fallback, got %#v", resolved)
+	}
+}
+
+func TestResolveEffectiveViewerLocation_GatewayGeoFallbackIsNotPersisted(t *testing.T) {
+	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
+	gatewayGeoLoc := &models.Location{Latitude: 37.7749, Longitude: -122.4194}
+	repo := &fakeUserLocationRepository{}
+	cache := &fakeFeedCache{}
+	svc := &FeedService{
+		locationRepo: repo,
+		cache:        cache,
+		now: func() time.Time {
+			return now
+		},
+	}
+
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), nil, gatewayGeoLoc)
+	if err != nil {
+		t.Fatalf("ResolveEffectiveViewerLocationWithGatewayGeo returned error: %v", err)
+	}
+	if resolved == nil || resolved.Source != viewerLocationSourceIP {
+		t.Fatalf("expected gateway geo source, got %#v", resolved)
+	}
+	if repo.upsertCalls != 0 {
+		t.Fatalf("expected no user_locations write for gateway geo fallback, got %d", repo.upsertCalls)
+	}
+	if cache.setLocationCalls != 0 {
+		t.Fatalf("expected no user location cache write for gateway geo fallback, got %d", cache.setLocationCalls)
+	}
+}
+
+func TestResolveEffectiveViewerLocation_GatewayGeoFallbackSurvivesStoredLookupError(t *testing.T) {
+	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
+	gatewayGeoLoc := &models.Location{Latitude: 37.7749, Longitude: -122.4194}
+	svc := &FeedService{
+		locationRepo: &fakeUserLocationRepository{
+			getErr: errors.New("database unavailable"),
+		},
+		cache: &fakeFeedCache{},
+		now: func() time.Time {
+			return now
+		},
+	}
+
+	resolved, err := svc.ResolveEffectiveViewerLocationWithGatewayGeo(context.Background(), uuid.New(), nil, gatewayGeoLoc)
+	if err != nil {
+		t.Fatalf("expected gateway geo fallback to absorb stored lookup error, got %v", err)
+	}
+	if resolved == nil || resolved.Source != viewerLocationSourceIP {
+		t.Fatalf("expected gateway geo source, got %#v", resolved)
+	}
+}
+
 func TestUpdateUserLocation_IgnoresSmallMovementWhileFresh(t *testing.T) {
 	now := time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC)
 	cache := &fakeFeedCache{
@@ -397,10 +581,17 @@ func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	nearbySettings := models.FeedDiscoverySettings{ShowOnlyNearbyGigs: true, GigRadiusKm: 125}
 	storedLocA := &ResolvedViewerLocation{
 		Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
+		Source:          viewerLocationSourceStored,
 		FreshForRanking: true,
 	}
 	storedLocB := &ResolvedViewerLocation{
 		Location:        &models.Location{Latitude: 13.9716, Longitude: 77.5946},
+		Source:          viewerLocationSourceStored,
+		FreshForRanking: true,
+	}
+	ipLocSameBucket := &ResolvedViewerLocation{
+		Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
+		Source:          viewerLocationSourceIP,
 		FreshForRanking: true,
 	}
 
@@ -408,6 +599,7 @@ func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	withSettings := feedVariantFYP(false, nearbySettings, nil)
 	withLocation := feedVariantFYP(false, nearbySettings, storedLocA)
 	withDifferentLocation := feedVariantFYP(false, nearbySettings, storedLocB)
+	withIPLocation := feedVariantFYP(false, nearbySettings, ipLocSameBucket)
 
 	if base == withSettings {
 		t.Fatal("expected feed variant to change when discovery settings change")
@@ -417,5 +609,71 @@ func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	}
 	if withLocation == withDifferentLocation {
 		t.Fatal("expected feed variant to change when the fresh location bucket changes")
+	}
+	if withLocation == withIPLocation {
+		t.Fatal("expected GPS and IP-ranked variants not to collide")
+	}
+}
+
+func TestCoarseIPLocationDoesNotPopulatePreciseDistanceOrStrictNearbyFilter(t *testing.T) {
+	svc := &FeedService{}
+	resolved := &ResolvedViewerLocation{
+		Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
+		Source:          viewerLocationSourceIP,
+		FreshForRanking: true,
+	}
+	settings := models.FeedDiscoverySettings{
+		ShowOnlyNearbyGigs: true,
+		GigRadiusKm:        25,
+	}
+	candidates := []models.FeedContent{
+		{
+			ContentID:   "onsite-far",
+			Location:    &models.Location{Latitude: 13.2716, Longitude: 77.5946},
+			GigSummary:  &models.GigSummary{GigType: gigTypeOnsite},
+			DistanceKm:  33,
+			ContentType: "gig_post",
+		},
+		{
+			ContentID:   "remote",
+			GigSummary:  &models.GigSummary{GigType: gigTypeRemote},
+			ContentType: "gig_post",
+		},
+	}
+
+	filtered := svc.applyGigRadiusPolicy(candidates, locationPolicySettings(settings, resolved), freshRankingLocation(resolved))
+	if len(filtered) != 2 {
+		t.Fatalf("expected IP coarse location not to enforce nearby-only filtering, got %d items", len(filtered))
+	}
+	if preciseFreshRankingLocation(resolved) != nil {
+		t.Fatal("expected IP coarse location not to be treated as precise viewer GPS")
+	}
+	svc.applyViewerDistances(filtered, preciseFreshRankingLocation(resolved))
+	for _, item := range filtered {
+		if item.DistanceKm != 0 {
+			t.Fatalf("expected IP coarse location not to populate exact distance badges, got %f", item.DistanceKm)
+		}
+	}
+}
+
+func TestDiscoverNoticeForCoarseIPLocationEncouragesPreciseLocation(t *testing.T) {
+	notice := discoverNoticeForContext(
+		defaultFeedDiscoverySettings(),
+		&ResolvedViewerLocation{
+			Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
+			Source:          viewerLocationSourceIP,
+			FreshForRanking: true,
+		},
+		false,
+	)
+
+	if notice == nil {
+		t.Fatal("expected IP coarse location notice")
+	}
+	if notice.Type != models.DiscoverNoticeLocationStale {
+		t.Fatalf("expected stale-location proto-compatible notice type, got %q", notice.Type)
+	}
+	if notice.Title != "Precise location improves nearby results" {
+		t.Fatalf("unexpected notice title: %q", notice.Title)
 	}
 }
