@@ -99,7 +99,7 @@ func (w *Worker) run(ctx context.Context, js nats.JetStreamContext) {
 		msgs, err := w.sub.Fetch(1, nats.Context(fetchCtx))
 		cancel()
 		if err != nil {
-			if errors.Is(err, nats.ErrTimeout) || strings.Contains(err.Error(), "timeout") {
+			if isIdleFetchError(err) {
 				continue
 			}
 			log.Printf("account deletion fetch failed: %v", err)
@@ -119,6 +119,17 @@ func (w *Worker) run(ctx context.Context, js nats.JetStreamContext) {
 			_ = msg.Ack()
 		}
 	}
+}
+
+func isIdleFetchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	errText := strings.ToLower(err.Error())
+	return strings.Contains(errText, "timeout") || strings.Contains(errText, "deadline exceeded")
 }
 
 func keepMessageInProgress(ctx context.Context, msg *nats.Msg, done <-chan struct{}) {
