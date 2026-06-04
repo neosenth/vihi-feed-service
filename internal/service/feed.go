@@ -123,9 +123,11 @@ const (
 	viewerLocationCacheTTL                = 24 * time.Hour
 	discoverySettingsCacheTTL             = 2 * time.Minute
 	discoverCacheTTL                      = 2 * time.Minute
-	defaultGigRadiusKm              int32 = 50
+	defaultGigRadiusKm              int32 = 15
 	discoverDataVersion                   = "v3"
 )
+
+var allowedGigRadiusKm = []int32{1, 5, 10, 15, 25, 50}
 
 type ResolvedViewerLocation struct {
 	Location        *models.Location
@@ -3137,10 +3139,31 @@ func (s *FeedService) loadFeedDiscoverySettings(ctx context.Context, userID uuid
 }
 
 func normalizeFeedDiscoverySettings(settings models.FeedDiscoverySettings) models.FeedDiscoverySettings {
-	if settings.GigRadiusKm <= 0 {
-		settings.GigRadiusKm = defaultGigRadiusKm
-	}
+	settings.GigRadiusKm = normalizeGigRadiusKm(settings.GigRadiusKm)
 	return settings
+}
+
+func normalizeGigRadiusKm(radiusKm int32) int32 {
+	if radiusKm <= 0 {
+		return defaultGigRadiusKm
+	}
+	closest := defaultGigRadiusKm
+	closestDistance := absInt32(closest - radiusKm)
+	for _, option := range allowedGigRadiusKm {
+		optionDistance := absInt32(option - radiusKm)
+		if optionDistance < closestDistance || (optionDistance == closestDistance && option > closest) {
+			closest = option
+			closestDistance = optionDistance
+		}
+	}
+	return closest
+}
+
+func absInt32(value int32) int32 {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 func freshRankingLocation(resolvedLoc *ResolvedViewerLocation) *models.Location {

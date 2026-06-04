@@ -279,8 +279,8 @@ func Load() (*Config, error) {
 			NearbyCacheTTL:    getEnvAsDurationOrDefault("FEED_NEARBY_CACHE_TTL", 10*time.Minute),
 			TrendingCacheTTL:  getEnvAsDurationOrDefault("FEED_TRENDING_CACHE_TTL", 15*time.Minute),
 
-			DefaultNearbyRadiusKm: getEnvAsFloatOrDefault("FEED_DEFAULT_NEARBY_RADIUS_KM", 50.0),
-			MaxNearbyRadiusKm:     getEnvAsFloatOrDefault("FEED_MAX_NEARBY_RADIUS_KM", 500.0),
+			DefaultNearbyRadiusKm: getEnvAsFloatOrDefault("FEED_DEFAULT_NEARBY_RADIUS_KM", 15.0),
+			MaxNearbyRadiusKm:     getEnvAsFloatOrDefault("FEED_MAX_NEARBY_RADIUS_KM", 50.0),
 
 			SeenContentRetentionDays: getEnvAsIntOrDefault("FEED_SEEN_CONTENT_RETENTION_DAYS", 30),
 

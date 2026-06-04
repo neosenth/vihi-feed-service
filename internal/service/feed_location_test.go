@@ -579,7 +579,7 @@ func TestApplyGigRadiusPolicy_SuppressesOnSiteWithoutFreshViewerLocation(t *test
 
 func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	defaultSettings := defaultFeedDiscoverySettings()
-	nearbySettings := models.FeedDiscoverySettings{ShowOnlyNearbyGigs: true, GigRadiusKm: 125}
+	nearbySettings := models.FeedDiscoverySettings{ShowOnlyNearbyGigs: true, GigRadiusKm: 25}
 	storedLocA := &ResolvedViewerLocation{
 		Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
 		Source:          viewerLocationSourceStored,
@@ -613,6 +613,21 @@ func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	}
 	if withLocation == withIPLocation {
 		t.Fatal("expected GPS and IP-ranked variants not to collide")
+	}
+}
+
+func TestNormalizeFeedDiscoverySettingsUsesCurrentRadiusRange(t *testing.T) {
+	defaultSettings := normalizeFeedDiscoverySettings(models.FeedDiscoverySettings{})
+	if defaultSettings.GigRadiusKm != defaultGigRadiusKm {
+		t.Fatalf("expected empty radius to default to %d, got %d", defaultGigRadiusKm, defaultSettings.GigRadiusKm)
+	}
+
+	legacySettings := normalizeFeedDiscoverySettings(models.FeedDiscoverySettings{
+		ShowOnlyNearbyGigs: true,
+		GigRadiusKm:        125,
+	})
+	if legacySettings.GigRadiusKm != 50 {
+		t.Fatalf("expected legacy radius to normalize to 50, got %d", legacySettings.GigRadiusKm)
 	}
 }
 
