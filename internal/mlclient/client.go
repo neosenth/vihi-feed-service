@@ -31,23 +31,38 @@ type RecommendationResponse struct {
 }
 
 type NotificationRecipientRequest struct {
-	ContentID      string
-	CreatorID      string
-	Surface        feedv1.NotificationRankingSurface
-	Limit          int32
-	ExcludeUserIDs []string
+	ContentID        string
+	CreatorID        string
+	Surface          feedv1.NotificationRankingSurface
+	Limit            int32
+	ExcludeUserIDs   []string
+	CandidateUserIDs []string
+	GigLatitude      float64
+	GigLongitude     float64
+	GigRadiusKm      int32
 }
 
 type NotificationRecipientResponse struct {
 	Recipients           []*feedv1.ScoredNotificationRecipient
 	ModelVersion         string
 	UsedFallbackFeatures bool
+	ItemNotIngested      bool
+	CandidateCount       int32
+	ThresholdDrops       int32
+}
+
+// EnsureItemIngestedResponse reports whether a content item is present and
+// rankable in the ML feature store (used to close the publish->ingest race).
+type EnsureItemIngestedResponse struct {
+	Ingested   bool
+	IsRankable bool
 }
 
 // Client is the client for the Feed ML service
 type Client struct {
-	client  feedv1connect.FeedMLServiceClient
-	timeout time.Duration
+	client              feedv1connect.FeedMLServiceClient
+	timeout             time.Duration
+	notificationTimeout time.Duration
 }
 
 // NewClient creates a new Feed ML client
@@ -56,15 +71,24 @@ func NewClient(cfg *config.FeedMLConfig) *Client {
 		return nil
 	}
 
+	// No hard http.Client timeout: each call applies its own context deadline
+	// (tight `timeout` for real-time feed serving, larger `notificationTimeout`
+	// for the heavy async notification-recipient ranking path).
 	client := feedv1connect.NewFeedMLServiceClient(
-		&http.Client{Timeout: cfg.Timeout},
+		&http.Client{},
 		cfg.Addr(),
 		connect.WithGRPC(), // Use gRPC protocol
 	)
 
+	notificationTimeout := cfg.NotificationTimeout
+	if notificationTimeout <= 0 {
+		notificationTimeout = 4 * time.Second
+	}
+
 	return &Client{
-		client:  client,
-		timeout: cfg.Timeout,
+		client:              client,
+		timeout:             cfg.Timeout,
+		notificationTimeout: notificationTimeout,
 	}
 }
 
@@ -109,18 +133,22 @@ func (c *Client) RankNotificationRecipients(ctx context.Context, request Notific
 	if c == nil {
 		return nil, nil
 	}
-	if c.timeout > 0 {
+	if c.notificationTimeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		ctx, cancel = context.WithTimeout(ctx, c.notificationTimeout)
 		defer cancel()
 	}
 
 	req := connect.NewRequest(&feedv1.RankNotificationRecipientsRequest{
-		ContentId:      request.ContentID,
-		CreatorId:      request.CreatorID,
-		Surface:        request.Surface,
-		Limit:          request.Limit,
-		ExcludeUserIds: request.ExcludeUserIDs,
+		ContentId:        request.ContentID,
+		CreatorId:        request.CreatorID,
+		Surface:          request.Surface,
+		Limit:            request.Limit,
+		ExcludeUserIds:   request.ExcludeUserIDs,
+		CandidateUserIds: request.CandidateUserIDs,
+		GigLatitude:      request.GigLatitude,
+		GigLongitude:     request.GigLongitude,
+		GigRadiusKm:      request.GigRadiusKm,
 	})
 
 	resp, err := c.client.RankNotificationRecipients(ctx, req)
@@ -132,5 +160,35 @@ func (c *Client) RankNotificationRecipients(ctx context.Context, request Notific
 		Recipients:           resp.Msg.GetRecipients(),
 		ModelVersion:         resp.Msg.GetModelVersion(),
 		UsedFallbackFeatures: resp.Msg.GetUsedFallbackFeatures(),
+		ItemNotIngested:      resp.Msg.GetItemNotIngested(),
+		CandidateCount:       resp.Msg.GetCandidateCount(),
+		ThresholdDrops:       resp.Msg.GetThresholdDrops(),
+	}, nil
+}
+
+// EnsureItemIngested asks the ML service to (idempotently) hydrate a content
+// item into its feature store and reports whether it is rankable. Called before
+// ranking notification recipients to eliminate the publish->ingest race.
+func (c *Client) EnsureItemIngested(ctx context.Context, contentID, creatorID string) (*EnsureItemIngestedResponse, error) {
+	if c == nil {
+		return nil, nil
+	}
+	if c.notificationTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.notificationTimeout)
+		defer cancel()
+	}
+
+	resp, err := c.client.EnsureItemIngested(ctx, connect.NewRequest(&feedv1.EnsureItemIngestedRequest{
+		ContentId: contentID,
+		CreatorId: creatorID,
+	}))
+	if err != nil {
+		return nil, err
+	}
+
+	return &EnsureItemIngestedResponse{
+		Ingested:   resp.Msg.GetIngested(),
+		IsRankable: resp.Msg.GetIsRankable(),
 	}, nil
 }

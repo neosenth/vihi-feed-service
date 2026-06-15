@@ -8,6 +8,7 @@ import (
 
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
 	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
 	"github.com/google/uuid"
 )
@@ -19,6 +20,9 @@ type fakeUserLocationRepository struct {
 	getCalls    int
 	upsertCalls int
 	upserted    *models.UserLocation
+	nearby      []repository.NearbyRecipient
+	nearbyErr   error
+	nearbyCalls int
 }
 
 func (f *fakeUserLocationRepository) GetUserLocation(ctx context.Context, userID uuid.UUID) (*models.UserLocation, error) {
@@ -33,6 +37,14 @@ func (f *fakeUserLocationRepository) UpsertUserLocation(ctx context.Context, loc
 	f.upsertCalls++
 	f.upserted = loc
 	return f.upsertErr
+}
+
+func (f *fakeUserLocationRepository) GetNearbyRecipientsWithinRadius(ctx context.Context, lat, lng, maxRadiusKm float64, defaultRadiusKm, limit int) ([]repository.NearbyRecipient, error) {
+	f.nearbyCalls++
+	if f.nearbyErr != nil {
+		return nil, f.nearbyErr
+	}
+	return f.nearby, nil
 }
 
 type fakeFeedCache struct {

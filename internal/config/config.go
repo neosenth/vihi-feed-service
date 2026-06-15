@@ -137,6 +137,10 @@ type FeedMLConfig struct {
 	Host                        string
 	Port                        int
 	Timeout                     time.Duration
+	// NotificationTimeout is a larger timeout used only for the async
+	// notification-recipient ranking path (heavy DB joins over many
+	// candidates), distinct from the tight real-time feed Timeout.
+	NotificationTimeout         time.Duration
 	Enabled                     bool
 	ModelVersion                string
 	EnableFYPRerank             bool
@@ -254,6 +258,7 @@ func Load() (*Config, error) {
 			Host:                        getEnvOrDefault("FEED_ML_HOST", "localhost"),
 			Port:                        getEnvAsIntOrDefault("FEED_ML_PORT", 50051),
 			Timeout:                     getEnvAsDurationOrDefault("FEED_ML_TIMEOUT", 150*time.Millisecond),
+			NotificationTimeout:         getEnvAsDurationOrDefault("FEED_ML_NOTIFICATION_TIMEOUT", 4*time.Second),
 			Enabled:                     getEnvAsBoolOrDefault("FEED_ML_ENABLED", false),
 			ModelVersion:                getEnvOrDefault("FEED_ML_MODEL_VERSION", "phase7-v1"),
 			EnableFYPRerank:             getEnvAsBoolOrDefault("FEED_ML_ENABLE_FYP_RERANK", false),

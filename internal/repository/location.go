@@ -67,6 +67,39 @@ func (r *LocationRepository) UpsertUserLocation(ctx context.Context, loc *models
 	return err
 }
 
+// NearbyRecipient is a user near a point, with their distance from it.
+type NearbyRecipient struct {
+	UserID     uuid.UUID `db:"user_id"`
+	DistanceKm float64   `db:"distance_km"`
+}
+
+// GetNearbyRecipientsWithinRadius returns users whose last-known location is
+// within their OWN gig radius preference (default defaultRadiusKm, capped at
+// maxRadiusKm) of the given point, ordered nearest-first. This powers the
+// aggressive new-gig geo notification lane: a user is a candidate when the gig
+// falls inside the radius they care about.
+func (r *LocationRepository) GetNearbyRecipientsWithinRadius(ctx context.Context, lat, lng, maxRadiusKm float64, defaultRadiusKm, limit int) ([]NearbyRecipient, error) {
+	query := `
+		SELECT ul.user_id,
+		       ST_Distance(
+			       ul.location,
+			       ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY
+		       ) / 1000.0 AS distance_km
+		FROM user_locations ul
+		LEFT JOIN user_discovery_settings_proj ds ON ds.user_id = ul.user_id
+		WHERE ST_DWithin(
+			ul.location,
+			ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY,
+			LEAST(COALESCE(ds.gig_radius_km, $4), $3) * 1000
+		)
+		ORDER BY distance_km
+		LIMIT $5
+	`
+	var recipients []NearbyRecipient
+	err := r.db.SelectContext(ctx, &recipients, query, lat, lng, maxRadiusKm, defaultRadiusKm, limit)
+	return recipients, err
+}
+
 // GetNearbyUsers returns users near a location (for collaborative filtering)
 func (r *LocationRepository) GetNearbyUsers(ctx context.Context, lat, lng float64, radiusKm float64, limit int) ([]uuid.UUID, error) {
 	query := `

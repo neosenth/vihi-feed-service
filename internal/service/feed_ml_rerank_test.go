@@ -16,6 +16,8 @@ type fakeMLRecommendationsClient struct {
 	notificationRequests  []mlclient.NotificationRecipientRequest
 	responses             []*mlclient.RecommendationResponse
 	notificationResponses []*mlclient.NotificationRecipientResponse
+	ensureResponses       []*mlclient.EnsureItemIngestedResponse
+	ensureErr             error
 	err                   error
 }
 
@@ -42,6 +44,19 @@ func (f *fakeMLRecommendationsClient) RankNotificationRecipients(_ context.Conte
 	}
 	resp := f.notificationResponses[0]
 	f.notificationResponses = f.notificationResponses[1:]
+	return resp, nil
+}
+
+func (f *fakeMLRecommendationsClient) EnsureItemIngested(_ context.Context, contentID, creatorID string) (*mlclient.EnsureItemIngestedResponse, error) {
+	if f.ensureErr != nil {
+		return nil, f.ensureErr
+	}
+	if len(f.ensureResponses) == 0 {
+		// Default: item present and rankable so recipient-ranking tests proceed.
+		return &mlclient.EnsureItemIngestedResponse{Ingested: false, IsRankable: true}, nil
+	}
+	resp := f.ensureResponses[0]
+	f.ensureResponses = f.ensureResponses[1:]
 	return resp, nil
 }
 

@@ -86,6 +86,7 @@ func main() {
 	feedRepo := repository.NewFeedRepository(db)
 	locationRepo := repository.NewLocationRepository(db)
 	contentScoreRepo := repository.NewContentScoreRepository(db)
+	discoverySettingsProjRepo := repository.NewDiscoverySettingsProjRepository(db)
 
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
@@ -107,7 +108,7 @@ func main() {
 	}
 
 	// Initialize consumers (same pattern as vihi-video-worker: Start() no arg, defer Stop())
-	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, contentScoreRepo, contentClient, feedRepo, feedCache)
+	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, contentScoreRepo, contentClient, feedRepo, feedCache, discoverySettingsProjRepo)
 	eventsConsumer.Start()
 	defer eventsConsumer.Stop()
 	deletionWorkerCtx, deletionWorkerCancel := context.WithCancel(context.Background())

@@ -64,19 +64,26 @@ type feedCacheStore interface {
 	InvalidateAllFeedCaches(ctx context.Context) error
 }
 
+// discoverySettingsProjStore persists the local gig-radius projection used by
+// the new-gig nearby notification lane.
+type discoverySettingsProjStore interface {
+	Upsert(ctx context.Context, userID uuid.UUID, gigRadiusKm int32, showOnlyNearbyGigs bool, updatedAt time.Time) error
+}
+
 // EventsConsumer consumes CloudEvents from JetStream using one pull subscription per subject.
 type EventsConsumer struct {
 	nc               *nats.Conn
 	js               nats.JetStreamContext
 	subs             []subjectSubscription
-	contentScoreRepo contentScoreUpdater
-	contentClient    *contentclient.Client
-	feedRepo         feedProjectionStore
-	feedCache        feedCacheStore
-	cfg              *config.NATSConfig
-	stopChan         chan struct{}
-	mu               sync.RWMutex
-	stopped          bool
+	contentScoreRepo   contentScoreUpdater
+	contentClient      *contentclient.Client
+	feedRepo           feedProjectionStore
+	feedCache          feedCacheStore
+	discoverySettings  discoverySettingsProjStore
+	cfg                *config.NATSConfig
+	stopChan           chan struct{}
+	mu                 sync.RWMutex
+	stopped            bool
 }
 
 // NewEventsConsumer creates a new events consumer with one reader per subject.
@@ -86,15 +93,17 @@ func NewEventsConsumer(
 	contentClient *contentclient.Client,
 	feedRepo *repository.FeedRepository,
 	feedCache feedCacheStore,
+	discoverySettings discoverySettingsProjStore,
 ) *EventsConsumer {
 	c := &EventsConsumer{
-		subs:             make([]subjectSubscription, 0, 4),
-		contentScoreRepo: contentScoreRepo,
-		contentClient:    contentClient,
-		feedRepo:         feedRepo,
-		feedCache:        feedCache,
-		cfg:              cfg,
-		stopChan:         make(chan struct{}),
+		subs:              make([]subjectSubscription, 0, 4),
+		contentScoreRepo:  contentScoreRepo,
+		contentClient:     contentClient,
+		feedRepo:          feedRepo,
+		feedCache:         feedCache,
+		discoverySettings: discoverySettings,
+		cfg:               cfg,
+		stopChan:          make(chan struct{}),
 	}
 	if len(cfg.Servers) == 0 || strings.TrimSpace(strings.Join(cfg.Servers, ",")) == "" || strings.TrimSpace(cfg.AuthToken) == "" {
 		log.Printf("JetStream disabled: NATS_SERVERS/NATS_AUTH_TOKEN not configured")
@@ -327,7 +336,10 @@ func (c *EventsConsumer) handleDiscoverySettingsUpdatedEvent(ctx context.Context
 		return nil
 	}
 	var event struct {
-		UserID string `json:"user_id"`
+		UserID             string `json:"user_id"`
+		GigRadiusKM        int32  `json:"gig_radius_km"`
+		ShowOnlyNearbyGigs bool   `json:"show_only_nearby_gigs"`
+		UpdatedAt          string `json:"updated_at"`
 	}
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
@@ -335,6 +347,13 @@ func (c *EventsConsumer) handleDiscoverySettingsUpdatedEvent(ctx context.Context
 	userID, err := uuid.Parse(event.UserID)
 	if err != nil {
 		return err
+	}
+	// Persist the gig-radius projection used by the new-gig nearby lane.
+	if c.discoverySettings != nil && event.GigRadiusKM > 0 {
+		updatedAt, _ := time.Parse(time.RFC3339Nano, event.UpdatedAt)
+		if err := c.discoverySettings.Upsert(ctx, userID, event.GigRadiusKM, event.ShowOnlyNearbyGigs, updatedAt); err != nil {
+			return err
+		}
 	}
 	if err := c.feedCache.DeleteFeedDiscoverySettings(ctx, userID); err != nil {
 		return err

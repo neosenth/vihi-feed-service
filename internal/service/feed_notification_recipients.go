@@ -17,9 +17,12 @@ const (
 	notificationRecipientsBatchSize      = 200
 	notificationFollowingCandidatePool   = 500
 	notificationInterestCandidatePool    = 250
+	notificationGigNearbyCandidatePool   = 1000
 	defaultNotificationFollowingLimit    = 300
 	defaultNotificationInterestLimit     = 100
 	defaultNotificationRecipientTotalCap = 350
+	// Gigs fan out aggressively to nearby users, so they get a larger total cap.
+	gigNotificationRecipientTotalCap = 1000
 )
 
 type NotificationRecipientSelection struct {
@@ -61,9 +64,27 @@ func (s *FeedService) GetNotificationRecipientsForContent(
 		return nil, errutil.ErrNotFound
 	}
 
+	// Close the publish->ingest race: make sure feed-ml has the item as a
+	// rankable feature row before ranking. EnsureItemIngested self-hydrates it.
+	if ensured, ensureErr := s.mlClient.EnsureItemIngested(ctx, contentID, item.CreatorID.String()); ensureErr != nil {
+		log.Printf("[notification_recipients] ensure_item_ingested_failed content_id=%s err=%v", contentID, ensureErr)
+	} else if ensured != nil && !ensured.IsRankable {
+		if ensured.Ingested {
+			// Item exists but is not live+public -> genuinely not eligible (no retry).
+			return &NotificationRecipientSelection{ModelVersion: "not_rankable"}, nil
+		}
+		// Item not present in feed-ml yet (race) -> signal a retry to the caller.
+		return nil, errutil.ErrUnavailable
+	}
+
+	isGig := item.GigSummary != nil && strings.TrimSpace(item.GigSummary.GigID) != ""
+	totalCap := defaultNotificationRecipientTotalCap
+	if isGig {
+		totalCap = gigNotificationRecipientTotalCap
+	}
 	followingLimit = normalizeRecipientLimit(followingLimit, defaultNotificationFollowingLimit, defaultNotificationFollowingLimit)
 	interestLimit = normalizeRecipientLimit(interestLimit, defaultNotificationInterestLimit, defaultNotificationInterestLimit)
-	totalLimit = normalizeRecipientLimit(totalLimit, defaultNotificationRecipientTotalCap, defaultNotificationRecipientTotalCap)
+	totalLimit = normalizeRecipientLimit(totalLimit, totalCap, totalCap)
 
 	selection := &NotificationRecipientSelection{}
 	selectedByUser := make(map[string]*feedv1.NotificationRecipient, totalLimit)
@@ -135,6 +156,21 @@ func (s *FeedService) GetNotificationRecipientsForContent(
 		}
 	}
 
+	// Gig posts: aggressively notify nearby users within their own gig radius,
+	// in addition to followers + interest (pure geo, not follow/affinity gated).
+	if isGig && item.Location != nil {
+		remaining := totalLimit - len(selection.Recipients)
+		if remaining > 0 {
+			geoRecipients, geoErr := s.gigNearbyRecipients(ctx, *item, selectedByUser, remaining)
+			if geoErr != nil {
+				log.Printf("[notification_recipients] gig_nearby_lane_failed content_id=%s err=%v", contentID, geoErr)
+				rankingErr = geoErr
+			} else {
+				selection.Recipients = appendLaneRecipients(selection.Recipients, selectedByUser, geoRecipients, false)
+			}
+		}
+	}
+
 	if len(selection.Recipients) == 0 && rankingErr != nil {
 		return nil, rankingErr
 	}
@@ -145,6 +181,100 @@ func (s *FeedService) GetNotificationRecipientsForContent(
 		selection.Recipients = selection.Recipients[:totalLimit]
 	}
 	return selection, nil
+}
+
+// gigNearbyRecipients selects users whose own gig radius covers the gig's
+// location (regardless of follow/affinity), ordered by a best-effort feed-ml
+// gig-type-affinity boost and falling back to nearest-first when ML is
+// unavailable. Block + eligibility filtering is applied via
+// filterNotificationRecipients.
+func (s *FeedService) gigNearbyRecipients(
+	ctx context.Context,
+	item models.FeedContent,
+	selectedByUser map[string]*feedv1.NotificationRecipient,
+	limit int,
+) ([]*feedv1.NotificationRecipient, error) {
+	if s.locationRepo == nil || item.Location == nil || limit <= 0 {
+		return nil, nil
+	}
+	maxRadiusKm := 50.0
+	if s.config != nil && s.config.MaxNearbyRadiusKm > 0 {
+		maxRadiusKm = s.config.MaxNearbyRadiusKm
+	}
+	nearby, err := s.locationRepo.GetNearbyRecipientsWithinRadius(
+		ctx,
+		item.Location.Latitude,
+		item.Location.Longitude,
+		maxRadiusKm,
+		int(defaultGigRadiusKm),
+		notificationGigNearbyCandidatePool,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(nearby) == 0 {
+		return nil, nil
+	}
+
+	candidateIDs := make([]string, 0, len(nearby))
+	distanceByUser := make(map[string]float64, len(nearby))
+	for _, r := range nearby {
+		if r.UserID == uuid.Nil || r.UserID == item.CreatorID {
+			continue
+		}
+		uid := r.UserID.String()
+		if _, exists := selectedByUser[uid]; exists {
+			continue
+		}
+		candidateIDs = append(candidateIDs, uid)
+		distanceByUser[uid] = r.DistanceKm
+	}
+	if len(candidateIDs) == 0 {
+		return nil, nil
+	}
+
+	// Best-effort ML boost by gig-type interaction affinity over the geo
+	// candidate set; fall back to nearest-first ordering if ML is unavailable.
+	var scored []*feedv1.ScoredNotificationRecipient
+	if s.mlClient != nil {
+		resp, mlErr := s.mlClient.RankNotificationRecipients(ctx, mlclient.NotificationRecipientRequest{
+			ContentID:        item.ContentID,
+			CreatorID:        item.CreatorID.String(),
+			Surface:          feedv1.NotificationRankingSurface_NOTIFICATION_RANKING_SURFACE_NEW_GIG_NEARBY,
+			Limit:            int32(len(candidateIDs)),
+			CandidateUserIDs: candidateIDs,
+			GigLatitude:      item.Location.Latitude,
+			GigLongitude:     item.Location.Longitude,
+		})
+		if mlErr != nil {
+			log.Printf("[notification_recipients] gig_nearby_ml_boost_failed content_id=%s err=%v", item.ContentID, mlErr)
+		} else if resp != nil && len(resp.Recipients) > 0 {
+			scored = resp.Recipients
+		}
+	}
+	if scored == nil {
+		// Distance fallback: nearest users score highest.
+		scored = make([]*feedv1.ScoredNotificationRecipient, 0, len(candidateIDs))
+		for _, uid := range candidateIDs {
+			score := 1.0 - (distanceByUser[uid] / maxRadiusKm)
+			if score < 0 {
+				score = 0
+			}
+			scored = append(scored, &feedv1.ScoredNotificationRecipient{
+				UserId: uid,
+				Score:  score,
+				Lane:   feedv1.NotificationRecipientLane_NOTIFICATION_RECIPIENT_LANE_GIG_NEARBY,
+			})
+		}
+	}
+
+	return s.filterNotificationRecipients(
+		ctx,
+		item,
+		scored,
+		limit,
+		feedv1.NotificationRecipientLane_NOTIFICATION_RECIPIENT_LANE_GIG_NEARBY,
+	)
 }
 
 func appendLaneRecipients(

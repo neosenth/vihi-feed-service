@@ -79,6 +79,7 @@ type popularSearchSource interface {
 type userLocationRepository interface {
 	GetUserLocation(ctx context.Context, userID uuid.UUID) (*models.UserLocation, error)
 	UpsertUserLocation(ctx context.Context, loc *models.UserLocation) error
+	GetNearbyRecipientsWithinRadius(ctx context.Context, lat, lng, maxRadiusKm float64, defaultRadiusKm, limit int) ([]repository.NearbyRecipient, error)
 }
 
 type feedCache interface {
@@ -104,6 +105,7 @@ type feedCache interface {
 type mlRecommendationsClient interface {
 	GetRecommendations(ctx context.Context, request mlclient.RecommendationRequest) (*mlclient.RecommendationResponse, error)
 	RankNotificationRecipients(ctx context.Context, request mlclient.NotificationRecipientRequest) (*mlclient.NotificationRecipientResponse, error)
+	EnsureItemIngested(ctx context.Context, contentID, creatorID string) (*mlclient.EnsureItemIngestedResponse, error)
 }
 
 type viewerLocationSource string

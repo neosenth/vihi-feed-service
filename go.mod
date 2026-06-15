@@ -3,9 +3,9 @@ module git.xsenth.com/neosenth/vihi-feed-service
 go 1.25.1
 
 require (
-	connectrpc.com/connect v1.19.1
+	connectrpc.com/connect v1.20.0
 	connectrpc.com/grpcreflect v1.3.0
-	git.xsenth.com/neosenth/vihi-gen-go v0.0.155
+	git.xsenth.com/neosenth/vihi-gen-go v0.0.188
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/google/uuid v1.6.0
 	github.com/jmoiron/sqlx v1.4.0
