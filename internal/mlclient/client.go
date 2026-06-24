@@ -18,7 +18,6 @@ type RecommendationRequest struct {
 	FeedType              feedv1.FeedType
 	ViewerLocation        *feedv1.Location
 	Surface               feedv1.RankingSurface
-	DiscoveryPolicy       *feedv1.DiscoveryPolicyContext
 	CandidateContentIDs   []string
 	IncludeScoreBreakdown bool
 	RequestID             string
@@ -31,15 +30,11 @@ type RecommendationResponse struct {
 }
 
 type NotificationRecipientRequest struct {
-	ContentID        string
-	CreatorID        string
-	Surface          feedv1.NotificationRankingSurface
-	Limit            int32
-	ExcludeUserIDs   []string
-	CandidateUserIDs []string
-	GigLatitude      float64
-	GigLongitude     float64
-	GigRadiusKm      int32
+	ContentID      string
+	CreatorID      string
+	Surface        feedv1.NotificationRankingSurface
+	Limit          int32
+	ExcludeUserIDs []string
 }
 
 type NotificationRecipientResponse struct {
@@ -110,7 +105,6 @@ func (c *Client) GetRecommendations(ctx context.Context, request RecommendationR
 		FeedType:              request.FeedType,
 		ViewerLocation:        request.ViewerLocation,
 		Surface:               request.Surface,
-		DiscoveryPolicy:       request.DiscoveryPolicy,
 		CandidateContentIds:   request.CandidateContentIDs,
 		IncludeScoreBreakdown: request.IncludeScoreBreakdown,
 		RequestId:             request.RequestID,
@@ -140,15 +134,11 @@ func (c *Client) RankNotificationRecipients(ctx context.Context, request Notific
 	}
 
 	req := connect.NewRequest(&feedv1.RankNotificationRecipientsRequest{
-		ContentId:        request.ContentID,
-		CreatorId:        request.CreatorID,
-		Surface:          request.Surface,
-		Limit:            request.Limit,
-		ExcludeUserIds:   request.ExcludeUserIDs,
-		CandidateUserIds: request.CandidateUserIDs,
-		GigLatitude:      request.GigLatitude,
-		GigLongitude:     request.GigLongitude,
-		GigRadiusKm:      request.GigRadiusKm,
+		ContentId:      request.ContentID,
+		CreatorId:      request.CreatorID,
+		Surface:        request.Surface,
+		Limit:          request.Limit,
+		ExcludeUserIds: request.ExcludeUserIDs,
 	})
 
 	resp, err := c.client.RankNotificationRecipients(ctx, req)

@@ -19,10 +19,6 @@ func (f *fakeBlockStatusResolver) GetUsersBatch(ctx context.Context, userIDs []u
 	return map[uuid.UUID]*models.CreatorSummary{}, nil
 }
 
-func (f *fakeBlockStatusResolver) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {
-	return nil, nil
-}
-
 func (f *fakeBlockStatusResolver) GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]uuid.UUID, int64, error) {
 	return []uuid.UUID{}, 0, nil
 }

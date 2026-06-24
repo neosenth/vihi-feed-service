@@ -34,7 +34,6 @@ const (
 	keyPrefixFeed            = "feed:"
 	keyPrefixTrending        = "trending:"
 	keyPrefixUserLoc         = "user_loc:"
-	keyPrefixDiscovery       = "discovery_settings:"
 	keyPrefixDiscoverHome    = "discover_home:"
 	keyPrefixDiscoverSection = "discover_section:"
 	keyPrefixContentScore    = "content_score:"
@@ -252,52 +251,6 @@ func (c *FeedCache) SetUserLocation(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	return c.client.Set(ctx, key, data, ttl).Err()
-}
-
-// GetFeedDiscoverySettings retrieves cached discovery settings for a user.
-func (c *FeedCache) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {
-	if !c.available() {
-		return nil, nil
-	}
-	key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixDiscovery, userID.String()))
-
-	data, err := c.client.Get(ctx, key).Bytes()
-	if err != nil {
-		if err == redis.Nil {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	var settings models.FeedDiscoverySettings
-	if err := json.Unmarshal(data, &settings); err != nil {
-		return nil, err
-	}
-	return &settings, nil
-}
-
-// SetFeedDiscoverySettings caches discovery settings for a user.
-func (c *FeedCache) SetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID, settings *models.FeedDiscoverySettings, ttl time.Duration) error {
-	if !c.available() {
-		return nil
-	}
-	key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixDiscovery, userID.String()))
-
-	data, err := json.Marshal(settings)
-	if err != nil {
-		return err
-	}
-
-	return c.client.Set(ctx, key, data, ttl).Err()
-}
-
-// DeleteFeedDiscoverySettings invalidates cached discovery settings for a user.
-func (c *FeedCache) DeleteFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) error {
-	if !c.available() {
-		return nil
-	}
-	key := c.formatKey(fmt.Sprintf("%s%s", keyPrefixDiscovery, userID.String()))
-	return c.client.Del(ctx, key).Err()
 }
 
 func (c *FeedCache) discoverHomeKey(userID uuid.UUID, variant string) string {

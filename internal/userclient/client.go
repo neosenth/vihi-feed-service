@@ -133,28 +133,6 @@ func (c *Client) BatchGetFollowRelationships(ctx context.Context, viewerID uuid.
 	return result, nil
 }
 
-func (c *Client) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {
-	if userID == uuid.Nil {
-		return nil, nil
-	}
-	req := connect.NewRequest(&userv1.InternalGetFeedDiscoverySettingsRequest{
-		UserId: userID.String(),
-	})
-	req.Header().Set(serviceNameHeader, serviceName)
-	resp, err := c.client.GetFeedDiscoverySettings(ctx, req)
-	if err != nil {
-		return nil, fmt.Errorf("InternalUserService GetFeedDiscoverySettings: %w", err)
-	}
-	settings := resp.Msg.GetSettings()
-	if settings == nil {
-		return &models.FeedDiscoverySettings{}, nil
-	}
-	return &models.FeedDiscoverySettings{
-		ShowOnlyNearbyGigs: settings.GetShowOnlyNearbyGigs(),
-		GigRadiusKm:        settings.GetGigRadiusKm(),
-	}, nil
-}
-
 // GetUsersBatch returns creator summaries for the given user IDs (for feed enrichment).
 // Uses InternalUserService.GetUsersBatch; maps PublicUser to CreatorSummary.
 func (c *Client) GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.CreatorSummary, error) {

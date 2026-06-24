@@ -23,7 +23,6 @@ const (
 )
 
 type Cache interface {
-	DeleteFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) error
 	DeleteDiscoverHome(ctx context.Context, userID uuid.UUID) error
 	DeleteDiscoverSection(ctx context.Context, userID uuid.UUID) error
 	InvalidateAllFeedCaches(ctx context.Context) error
@@ -240,7 +239,6 @@ func (w *Worker) cleanupFeed(ctx context.Context, userID uuid.UUID) error {
 		return err
 	}
 	if w.cache != nil {
-		_ = w.cache.DeleteFeedDiscoverySettings(ctx, userID)
 		_ = w.cache.DeleteDiscoverHome(ctx, userID)
 		_ = w.cache.DeleteDiscoverSection(ctx, userID)
 		_ = w.cache.InvalidateAllFeedCaches(ctx)

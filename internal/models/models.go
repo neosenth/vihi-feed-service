@@ -100,13 +100,6 @@ type UserPreference struct {
 	UpdatedAt       time.Time `db:"updated_at"`
 }
 
-// FeedDiscoverySettings represents user-owned nearby gig discovery preferences.
-type FeedDiscoverySettings struct {
-	ShowOnlyNearbyGigs bool      `json:"show_only_nearby_gigs"`
-	GigRadiusKm        int32     `json:"gig_radius_km"`
-	UpdatedAt          time.Time `json:"updated_at,omitempty"`
-}
-
 type HashtagSummary struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -258,26 +251,6 @@ type FeedContent struct {
 	HeroMediaStatus string
 	// Enriched: hero media URLs + localized body from content-service.
 	HeroMediaSummary *HeroMediaSummary
-
-	GigSummary *GigSummary
-}
-
-// GigSummary is the feed view of a gig (from gig-service); used when
-// FeedContent is a gig post.
-type GigSummary struct {
-	GigID          string
-	Title          string
-	EstimatedPrice int64
-	AcceptedPrice  int64
-	Currency       string
-	GigStatus      string
-	QuoteCount     int32
-	GigType        string
-	LocationName   string
-	Urgency        string
-	HasQuote       bool
-	MyQuoteID      string
-	CanQuote       bool
 }
 
 // HeroMediaSummary holds playback URLs and body text for feed display.
@@ -369,19 +342,15 @@ const (
 )
 
 const (
-	DiscoverSectionRecommended         = "recommended"
-	DiscoverSectionUrgentGigs          = "urgent_gigs"
-	DiscoverSectionNearbyGigs          = "nearby_gigs"
-	DiscoverSectionRemoteAndHybridGigs = "remote_and_hybrid_gigs"
-	DiscoverSectionVideos              = "videos"
-	DiscoverSectionPeople              = "people"
-	DiscoverSectionTopics              = "topics"
+	DiscoverSectionRecommended = "recommended"
+	DiscoverSectionVideos      = "videos"
+	DiscoverSectionPeople      = "people"
+	DiscoverSectionTopics      = "topics"
 )
 
 const (
 	DiscoverNoticeMissingLocation = "missing_location"
 	DiscoverNoticeLocationStale   = "location_stale"
-	DiscoverNoticeNoNearbyGigs    = "no_nearby_gigs"
 )
 
 // CloudEventEnvelope represents the CloudEvents v1.0 structure
@@ -396,19 +365,18 @@ type CloudEventEnvelope struct {
 
 // Event types consumed by feed-service
 const (
-	EventTypeLikeCreated                  = "interaction.like.created"
-	EventTypeLikeDeleted                  = "interaction.like.deleted"
-	EventTypeCommentCreated               = "interaction.comment.created"
-	EventTypeCommentUpdated               = "interaction.comment.updated"
-	EventTypeCommentDeleted               = "interaction.comment.deleted"
-	EventTypeShareCreated                 = "interaction.share.created"
-	EventTypeShareDeleted                 = "interaction.share.deleted"
-	EventTypeBookmarkCreated              = "interaction.bookmark.created"
-	EventTypeBookmarkDeleted              = "interaction.bookmark.deleted"
-	EventTypeViewStarted                  = "interaction.view.started"
-	EventTypeViewCounted                  = "interaction.view.counted"
-	EventTypeViewCompleted                = "interaction.view.completed"
-	EventTypeVideoCreated                 = "video.upload.completed"
-	EventTypeVideoDeleted                 = "video.deleted"
-	EventTypeUserDiscoverySettingsUpdated = "user.discovery_settings.updated"
+	EventTypeLikeCreated     = "interaction.like.created"
+	EventTypeLikeDeleted     = "interaction.like.deleted"
+	EventTypeCommentCreated  = "interaction.comment.created"
+	EventTypeCommentUpdated  = "interaction.comment.updated"
+	EventTypeCommentDeleted  = "interaction.comment.deleted"
+	EventTypeShareCreated    = "interaction.share.created"
+	EventTypeShareDeleted    = "interaction.share.deleted"
+	EventTypeBookmarkCreated = "interaction.bookmark.created"
+	EventTypeBookmarkDeleted = "interaction.bookmark.deleted"
+	EventTypeViewStarted     = "interaction.view.started"
+	EventTypeViewCounted     = "interaction.view.counted"
+	EventTypeViewCompleted   = "interaction.view.completed"
+	EventTypeVideoCreated    = "video.upload.completed"
+	EventTypeVideoDeleted    = "video.deleted"
 )

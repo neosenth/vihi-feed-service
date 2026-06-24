@@ -49,7 +49,6 @@ func (f *fakeUserLocationRepository) GetNearbyRecipientsWithinRadius(ctx context
 
 type fakeFeedCache struct {
 	location         *models.Location
-	settings         *models.FeedDiscoverySettings
 	discoverHome     *models.DiscoverHome
 	discoverSection  *models.DiscoverSectionPage
 	getLocationErr   error
@@ -95,20 +94,6 @@ func (f *fakeFeedCache) SetUserLocation(ctx context.Context, userID uuid.UUID, l
 	f.setLocationCalls++
 	f.location = loc
 	return f.setLocationErr
-}
-
-func (f *fakeFeedCache) GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error) {
-	return f.settings, nil
-}
-
-func (f *fakeFeedCache) SetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID, settings *models.FeedDiscoverySettings, ttl time.Duration) error {
-	f.settings = settings
-	return nil
-}
-
-func (f *fakeFeedCache) DeleteFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) error {
-	f.settings = nil
-	return nil
 }
 
 func (f *fakeFeedCache) GetDiscoverHome(ctx context.Context, userID uuid.UUID, variant string) (*models.DiscoverHome, error) {
@@ -517,9 +502,7 @@ func TestUpdateUserLocation_RejectsInvalidCoordinates(t *testing.T) {
 	}
 }
 
-func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
-	defaultSettings := defaultFeedDiscoverySettings()
-	nearbySettings := models.FeedDiscoverySettings{ShowOnlyNearbyGigs: true, GigRadiusKm: 25}
+func TestFeedVariants_DifferByFreshLocationBucket(t *testing.T) {
 	storedLocA := &ResolvedViewerLocation{
 		Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
 		Source:          viewerLocationSourceStored,
@@ -536,16 +519,12 @@ func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 		FreshForRanking: true,
 	}
 
-	base := feedVariantFYP(false, defaultSettings, nil)
-	withSettings := feedVariantFYP(false, nearbySettings, nil)
-	withLocation := feedVariantFYP(false, nearbySettings, storedLocA)
-	withDifferentLocation := feedVariantFYP(false, nearbySettings, storedLocB)
-	withIPLocation := feedVariantFYP(false, nearbySettings, ipLocSameBucket)
+	base := feedVariantFYP(false, nil)
+	withLocation := feedVariantFYP(false, storedLocA)
+	withDifferentLocation := feedVariantFYP(false, storedLocB)
+	withIPLocation := feedVariantFYP(false, ipLocSameBucket)
 
-	if base == withSettings {
-		t.Fatal("expected feed variant to change when discovery settings change")
-	}
-	if withSettings == withLocation {
+	if base == withLocation {
 		t.Fatal("expected feed variant to change when a fresh location bucket is present")
 	}
 	if withLocation == withDifferentLocation {
@@ -553,21 +532,6 @@ func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	}
 	if withLocation == withIPLocation {
 		t.Fatal("expected GPS and IP-ranked variants not to collide")
-	}
-}
-
-func TestNormalizeFeedDiscoverySettingsUsesCurrentRadiusRange(t *testing.T) {
-	defaultSettings := normalizeFeedDiscoverySettings(models.FeedDiscoverySettings{})
-	if defaultSettings.GigRadiusKm != defaultGigRadiusKm {
-		t.Fatalf("expected empty radius to default to %d, got %d", defaultGigRadiusKm, defaultSettings.GigRadiusKm)
-	}
-
-	legacySettings := normalizeFeedDiscoverySettings(models.FeedDiscoverySettings{
-		ShowOnlyNearbyGigs: true,
-		GigRadiusKm:        125,
-	})
-	if legacySettings.GigRadiusKm != 50 {
-		t.Fatalf("expected legacy radius to normalize to 50, got %d", legacySettings.GigRadiusKm)
 	}
 }
 
@@ -605,13 +569,11 @@ func TestPassiveRankLocationScoresWithoutPublicLocationOrDistance(t *testing.T) 
 
 func TestDiscoverNoticeForCoarseIPLocationEncouragesPreciseLocation(t *testing.T) {
 	notice := discoverNoticeForContext(
-		defaultFeedDiscoverySettings(),
 		&ResolvedViewerLocation{
 			Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
 			Source:          viewerLocationSourceIP,
 			FreshForRanking: true,
 		},
-		false,
 	)
 
 	if notice == nil {

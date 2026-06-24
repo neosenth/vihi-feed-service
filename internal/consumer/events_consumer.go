@@ -56,7 +56,6 @@ type feedProjectionStore interface {
 }
 
 type feedCacheStore interface {
-	DeleteFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) error
 	DeleteDiscoverHome(ctx context.Context, userID uuid.UUID) error
 	DeleteDiscoverSection(ctx context.Context, userID uuid.UUID) error
 	InvalidateFeed(ctx context.Context, userID uuid.UUID, feedType, variant string) error
@@ -69,14 +68,14 @@ type EventsConsumer struct {
 	nc               *nats.Conn
 	js               nats.JetStreamContext
 	subs             []subjectSubscription
-	contentScoreRepo   contentScoreUpdater
-	contentClient      *contentclient.Client
-	feedRepo           feedProjectionStore
-	feedCache          feedCacheStore
-	cfg                *config.NATSConfig
-	stopChan           chan struct{}
-	mu                 sync.RWMutex
-	stopped            bool
+	contentScoreRepo contentScoreUpdater
+	contentClient    *contentclient.Client
+	feedRepo         feedProjectionStore
+	feedCache        feedCacheStore
+	cfg              *config.NATSConfig
+	stopChan         chan struct{}
+	mu               sync.RWMutex
+	stopped          bool
 }
 
 // NewEventsConsumer creates a new events consumer with one reader per subject.
@@ -88,13 +87,13 @@ func NewEventsConsumer(
 	feedCache feedCacheStore,
 ) *EventsConsumer {
 	c := &EventsConsumer{
-		subs:              make([]subjectSubscription, 0, 4),
-		contentScoreRepo:  contentScoreRepo,
-		contentClient:     contentClient,
-		feedRepo:          feedRepo,
-		feedCache:         feedCache,
-		cfg:               cfg,
-		stopChan:          make(chan struct{}),
+		subs:             make([]subjectSubscription, 0, 4),
+		contentScoreRepo: contentScoreRepo,
+		contentClient:    contentClient,
+		feedRepo:         feedRepo,
+		feedCache:        feedCache,
+		cfg:              cfg,
+		stopChan:         make(chan struct{}),
 	}
 	if len(cfg.Servers) == 0 || strings.TrimSpace(strings.Join(cfg.Servers, ",")) == "" || strings.TrimSpace(cfg.AuthToken) == "" {
 		log.Printf("JetStream disabled: NATS_SERVERS/NATS_AUTH_TOKEN not configured")
@@ -231,9 +230,7 @@ func (c *EventsConsumer) handleCloudEvent(ctx context.Context, payload []byte) e
 		return c.handleVideoCreatedEvent(ctx, ce.ID, ce.Type, ce.Data)
 	case models.EventTypeVideoDeleted:
 		return c.handleVideoDeletedEvent(ctx, ce.Data)
-	case models.EventTypeUserDiscoverySettingsUpdated:
-		return c.handleDiscoverySettingsUpdatedEvent(ctx, ce.Data)
-	case "content.updated", "content.published", "content.archived", "content.tombstoned", "content.hero_media_changed", "content.gig_extension_updated":
+	case "content.updated", "content.published", "content.archived", "content.tombstoned", "content.hero_media_changed":
 		return c.handleContentLifecycleEvent(ctx, ce.ID, ce.Type, ce.Data)
 	default:
 		// Silently ignore unknown events
@@ -247,8 +244,6 @@ func deriveDurableName(base, subject string) string {
 		return base + "-user"
 	case "vihi.chat.events.v1":
 		return base + "-chat"
-	case "vihi.gig.events.v1":
-		return base + "-gig"
 	default:
 		return base
 	}
@@ -262,8 +257,6 @@ func streamForSubject(subject string) (string, error) {
 		return "VIDEO_EVENTS", nil
 	case "vihi.user.events.v1", "vihi.chat.events.v1":
 		return "USER_CHAT_EVENTS", nil
-	case "vihi.gig.events.v1", "vihi.share.events.v1":
-		return "GIG_SHARE_EVENTS", nil
 	case "vihi.content.events.v1":
 		return "CONTENT_EVENTS", nil
 	case "vihi.notification.email.commands.v1", "vihi.notification.sms.commands.v1", "vihi.notification.push.commands.v1":
@@ -320,37 +313,6 @@ func (c *EventsConsumer) handleViewEvent(ctx context.Context, eventID, eventType
 		return c.contentScoreRepo.IncrementViewCount(ctx, contentID)
 	})
 	return err
-}
-
-func (c *EventsConsumer) handleDiscoverySettingsUpdatedEvent(ctx context.Context, data json.RawMessage) error {
-	if c.feedCache == nil {
-		return nil
-	}
-	var event struct {
-		UserID string `json:"user_id"`
-	}
-	if err := json.Unmarshal(data, &event); err != nil {
-		return err
-	}
-	userID, err := uuid.Parse(event.UserID)
-	if err != nil {
-		return err
-	}
-	if err := c.feedCache.DeleteFeedDiscoverySettings(ctx, userID); err != nil {
-		return err
-	}
-	if err := c.feedCache.DeleteDiscoverHome(ctx, userID); err != nil {
-		return err
-	}
-	if err := c.feedCache.DeleteDiscoverSection(ctx, userID); err != nil {
-		return err
-	}
-	for _, feedType := range []string{models.FeedTypeFYP, models.FeedTypeFollowing} {
-		if err := c.feedCache.InvalidateFeed(ctx, userID, feedType, ""); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (c *EventsConsumer) handleCommentEvent(ctx context.Context, eventID, eventType string, data json.RawMessage) error {

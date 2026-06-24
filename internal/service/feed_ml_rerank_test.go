@@ -90,7 +90,6 @@ func TestRerankCandidatesWithMLSendsRequestContextAndReordersCandidates(t *testi
 		{ContentID: "content-2", CreatorID: uuid.New(), FeedReason: &models.FeedReason{Scores: map[string]float64{}}},
 	}
 	viewerLoc := &models.Location{Latitude: 28.6139, Longitude: 77.2090}
-	settings := models.FeedDiscoverySettings{ShowOnlyNearbyGigs: true, GigRadiusKm: 25}
 
 	outcome := svc.rerankCandidatesWithML(
 		context.Background(),
@@ -98,7 +97,6 @@ func TestRerankCandidatesWithMLSendsRequestContextAndReordersCandidates(t *testi
 		feedv1.RankingSurface_RANKING_SURFACE_FOR_YOU_MIXED,
 		feedv1.FeedType_FEED_TYPE_FOR_YOU,
 		candidates,
-		settings,
 		viewerLoc,
 		300,
 		applyForYouDiversity,
@@ -119,9 +117,6 @@ func TestRerankCandidatesWithMLSendsRequestContextAndReordersCandidates(t *testi
 	}
 	if req.ViewerLocation == nil || req.ViewerLocation.Latitude != viewerLoc.Latitude || req.ViewerLocation.Longitude != viewerLoc.Longitude {
 		t.Fatalf("viewer location not forwarded: %#v", req.ViewerLocation)
-	}
-	if req.DiscoveryPolicy == nil || !req.DiscoveryPolicy.ShowOnlyNearbyGigs || req.DiscoveryPolicy.GigRadiusKm != 25 {
-		t.Fatalf("discovery policy not forwarded: %#v", req.DiscoveryPolicy)
 	}
 	if len(req.CandidateContentIDs) != 2 || req.CandidateContentIDs[0] != "content-1" || req.CandidateContentIDs[1] != "content-2" {
 		t.Fatalf("unexpected candidate ids: %#v", req.CandidateContentIDs)
@@ -155,7 +150,6 @@ func TestRerankCandidatesWithMLDisabledFallsBackWithoutCallingML(t *testing.T) {
 		feedv1.RankingSurface_RANKING_SURFACE_SEARCH_CONTENT,
 		feedv1.FeedType_FEED_TYPE_UNSPECIFIED,
 		[]models.FeedContent{{ContentID: "content-1"}},
-		models.FeedDiscoverySettings{},
 		nil,
 		100,
 		applyContentIDDedupOnly,

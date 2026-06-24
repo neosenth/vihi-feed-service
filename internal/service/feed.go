@@ -64,7 +64,6 @@ type ProjectionReconcileResult struct {
 type blockStatusResolver interface {
 	GetBlockedUserIDs(ctx context.Context, requesterID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 	GetUsersBatch(ctx context.Context, userIDs []uuid.UUID) (map[uuid.UUID]*models.CreatorSummary, error)
-	GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error)
 	GetFollowing(ctx context.Context, userID uuid.UUID, limit, offset int) ([]uuid.UUID, int64, error)
 	BatchGetFollowRelationships(ctx context.Context, viewerID uuid.UUID, targetIDs []uuid.UUID) (map[uuid.UUID]userclient.FollowRelationship, error)
 }
@@ -88,9 +87,6 @@ type feedCache interface {
 	SetTrending(ctx context.Context, period, region string, videos []models.FeedContent, ttl time.Duration) error
 	GetUserLocation(ctx context.Context, userID uuid.UUID) (*models.Location, error)
 	SetUserLocation(ctx context.Context, userID uuid.UUID, loc *models.Location, ttl time.Duration) error
-	GetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) (*models.FeedDiscoverySettings, error)
-	SetFeedDiscoverySettings(ctx context.Context, userID uuid.UUID, settings *models.FeedDiscoverySettings, ttl time.Duration) error
-	DeleteFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) error
 	GetDiscoverHome(ctx context.Context, userID uuid.UUID, variant string) (*models.DiscoverHome, error)
 	SetDiscoverHome(ctx context.Context, userID uuid.UUID, variant string, home *models.DiscoverHome, ttl time.Duration) error
 	DeleteDiscoverHome(ctx context.Context, userID uuid.UUID) error
@@ -114,19 +110,15 @@ const (
 )
 
 const (
-	viewerLocationFreshTTL                = 30 * time.Minute
-	viewerLocationExpiryTTL               = 24 * time.Hour
+	viewerLocationFreshTTL          = 30 * time.Minute
+	viewerLocationExpiryTTL         = 24 * time.Hour
 	viewerLocationUpdateCooldown    = 5 * time.Minute
 	viewerLocationMinDisplacementKm = 0.25
 	viewerLocationForceRefreshKm    = 2.0
 	viewerLocationCacheTTL          = 24 * time.Hour
-	discoverySettingsCacheTTL       = 2 * time.Minute
 	discoverCacheTTL                = 2 * time.Minute
-	defaultGigRadiusKm        int32 = 15
 	discoverDataVersion             = "v3"
 )
-
-var allowedGigRadiusKm = []int32{1, 5, 10, 15, 25, 50}
 
 type ResolvedViewerLocation struct {
 	Location        *models.Location
@@ -135,18 +127,8 @@ type ResolvedViewerLocation struct {
 	FreshForRanking bool
 }
 
-func defaultFeedDiscoverySettings() models.FeedDiscoverySettings {
-	return models.FeedDiscoverySettings{
-		ShowOnlyNearbyGigs: false,
-		GigRadiusKm:        defaultGigRadiusKm,
-	}
-}
-
 const (
 	discoverRecommendedLimit    = 8
-	discoverUrgentLimit         = 10
-	discoverNearbyLimit         = 10
-	discoverRemoteHybridLimit   = 10
 	discoverVideosLimit         = 18
 	discoverPeopleLimit         = 12
 	discoverTopicsLimit         = 12
@@ -157,46 +139,38 @@ const (
 	discoverCandidatePoolFactor = 3
 )
 
-func discoverHomeVariant(settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation, sectionPageSize int) string {
+func discoverHomeVariant(resolvedLoc *ResolvedViewerLocation, sectionPageSize int) string {
 	return fmt.Sprintf(
-		"version:%s:nearby_only:%t:radius:%d:%s:page_size:%d",
+		"version:%s:%s:page_size:%d",
 		discoverDataVersion,
-		settings.ShowOnlyNearbyGigs,
-		settings.GigRadiusKm,
 		viewerLocationBucket(resolvedLoc),
 		sectionPageSize,
 	)
 }
 
-func discoverSectionVariant(sectionType string, settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation, page, pageSize int) string {
+func discoverSectionVariant(sectionType string, resolvedLoc *ResolvedViewerLocation, page, pageSize int) string {
 	return fmt.Sprintf(
-		"version:%s:section:%s:nearby_only:%t:radius:%d:%s:page:%d:page_size:%d",
+		"version:%s:section:%s:%s:page:%d:page_size:%d",
 		discoverDataVersion,
 		sectionType,
-		settings.ShowOnlyNearbyGigs,
-		settings.GigRadiusKm,
 		viewerLocationBucket(resolvedLoc),
 		page,
 		pageSize,
 	)
 }
 
-func feedVariantFYP(includeSeen bool, settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation) string {
+func feedVariantFYP(includeSeen bool, resolvedLoc *ResolvedViewerLocation) string {
 	return fmt.Sprintf(
-		"include_seen:%t:nearby_only:%t:radius:%d:%s",
+		"include_seen:%t:%s",
 		includeSeen,
-		settings.ShowOnlyNearbyGigs,
-		settings.GigRadiusKm,
 		viewerLocationBucket(resolvedLoc),
 	)
 }
 
-func feedVariantFollowing(includeSeen bool, settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation) string {
+func feedVariantFollowing(includeSeen bool, resolvedLoc *ResolvedViewerLocation) string {
 	return fmt.Sprintf(
-		"include_seen:%t:nearby_only:%t:radius:%d:%s",
+		"include_seen:%t:%s",
 		includeSeen,
-		settings.ShowOnlyNearbyGigs,
-		settings.GigRadiusKm,
 		viewerLocationBucket(resolvedLoc),
 	)
 }
@@ -261,7 +235,6 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		observability.RecordSurfaceRequest("for_you", outcome, time.Since(startedAt))
 	}()
 
-	settings := s.loadFeedDiscoverySettings(ctx, userID)
 	resolvedLoc, err := s.ResolveEffectiveViewerLocationWithGatewayGeo(ctx, userID, loc, gatewayGeoLoc)
 	if err != nil {
 		log.Printf("[location] effective_location_lookup_failed user_id=%s err=%v", userID, err)
@@ -269,8 +242,7 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	observeSurfaceLocationState("for_you", resolvedLoc)
 	rankingLoc := freshRankingLocation(resolvedLoc)
 	preciseLoc := preciseFreshRankingLocation(resolvedLoc)
-	policySettings := locationPolicySettings(settings, resolvedLoc)
-	cacheBaseVariant := feedVariantFYP(includeSeen, settings, resolvedLoc)
+	cacheBaseVariant := feedVariantFYP(includeSeen, resolvedLoc)
 	cacheVariant := rankerVariant(cacheBaseVariant, s.deterministicRankerVariant())
 	if s.isMLEnabledForUser(feedv1.RankingSurface_RANKING_SURFACE_FOR_YOU_MIXED, userID) {
 		cacheVariant = rankerVariant(cacheBaseVariant, s.configuredMLRankerVariant())
@@ -319,7 +291,6 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		ctx,
 		userID,
 		rankingLoc,
-		settings,
 		fypCandidatePoolTarget,
 	)
 	if err != nil {
@@ -327,7 +298,7 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		return nil, 0, err
 	}
 
-	candidates = s.preparePersonalizedFeedCandidates(ctx, userID, candidates, hiddenContents, hiddenCreators, seenContentIDs, policySettings, rankingLoc)
+	candidates = s.preparePersonalizedFeedCandidates(ctx, userID, candidates, hiddenContents, hiddenCreators, seenContentIDs, rankingLoc)
 	candidates = s.rankFeedItems(ctx, candidates, userID, rankingLoc, profile)
 	rerankOutcome := s.rerankCandidatesWithML(
 		ctx,
@@ -335,7 +306,6 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 		feedv1.RankingSurface_RANKING_SURFACE_FOR_YOU_MIXED,
 		feedv1.FeedType_FEED_TYPE_FOR_YOU,
 		candidates,
-		policySettings,
 		preciseLoc,
 		fypCandidatePoolTarget,
 		applyForYouDiversity,
@@ -371,7 +341,6 @@ func (s *FeedService) GetForYouFeed(ctx context.Context, userID uuid.UUID, loc *
 	}
 
 	s.applyViewerDistances(candidates, rankingLoc)
-	candidates = s.applyGigRadiusPolicy(candidates, policySettings, rankingLoc)
 
 	// Limit to feed size
 	if len(candidates) > s.config.FYPSize {
@@ -422,7 +391,6 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 		observability.RecordSurfaceRequest("following", outcome, time.Since(startedAt))
 	}()
 
-	settings := s.loadFeedDiscoverySettings(ctx, userID)
 	resolvedLoc, err := s.ResolveEffectiveViewerLocationWithGatewayGeo(ctx, userID, loc, gatewayGeoLoc)
 	if err != nil {
 		log.Printf("[location] following_effective_location_lookup_failed user_id=%s err=%v", userID, err)
@@ -430,8 +398,7 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 	observeSurfaceLocationState("following", resolvedLoc)
 	rankingLoc := freshRankingLocation(resolvedLoc)
 	preciseLoc := preciseFreshRankingLocation(resolvedLoc)
-	policySettings := locationPolicySettings(settings, resolvedLoc)
-	cacheBaseVariant := feedVariantFollowing(includeSeen, settings, resolvedLoc)
+	cacheBaseVariant := feedVariantFollowing(includeSeen, resolvedLoc)
 	cacheVariant := rankerVariant(cacheBaseVariant, s.deterministicRankerVariant())
 	if s.isMLEnabledForUser(feedv1.RankingSurface_RANKING_SURFACE_FOLLOWING, userID) {
 		cacheVariant = rankerVariant(cacheBaseVariant, s.configuredMLRankerVariant())
@@ -493,7 +460,7 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
 
 	// Filter.
-	candidates = s.preparePersonalizedFeedCandidates(ctx, userID, candidates, hiddenContents, hiddenCreators, seenContentIDs, policySettings, rankingLoc)
+	candidates = s.preparePersonalizedFeedCandidates(ctx, userID, candidates, hiddenContents, hiddenCreators, seenContentIDs, rankingLoc)
 
 	// Sort by recency + engagement
 	candidates = s.rankFollowingItems(candidates)
@@ -503,7 +470,6 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 		feedv1.RankingSurface_RANKING_SURFACE_FOLLOWING,
 		feedv1.FeedType_FEED_TYPE_FOLLOWING,
 		candidates,
-		policySettings,
 		preciseLoc,
 		followingCandidatePoolTarget,
 		applyContentIDDedupOnly,
@@ -539,7 +505,6 @@ func (s *FeedService) GetFollowingFeed(ctx context.Context, userID uuid.UUID, fo
 		observability.RecordSurfaceCache("following", rankerMetricLabel(fallbackVariant), false)
 	}
 	s.applyViewerDistances(candidates, rankingLoc)
-	candidates = s.applyGigRadiusPolicy(candidates, policySettings, rankingLoc)
 
 	// Limit
 	if len(candidates) > s.config.FollowingSize {
@@ -590,13 +555,11 @@ func (s *FeedService) preparePersonalizedFeedCandidates(
 	userID uuid.UUID,
 	candidates []models.FeedContent,
 	hiddenContents, hiddenCreators, seenContentIDs []string,
-	settings models.FeedDiscoverySettings,
 	rankingLoc *models.Location,
 ) []models.FeedContent {
 	candidates = s.canonicalizeFeedContents(ctx, candidates)
 	s.applyViewerDistances(candidates, rankingLoc)
-	candidates = s.filterFeedItems(candidates, hiddenContents, hiddenCreators, seenContentIDs)
-	return s.applyGigRadiusPolicy(candidates, settings, rankingLoc)
+	return s.filterFeedItems(candidates, hiddenContents, hiddenCreators, seenContentIDs)
 }
 
 // GetNearbyFeed returns videos near user's location
@@ -860,7 +823,6 @@ func (s *FeedService) SearchContent(ctx context.Context, userID uuid.UUID, query
 		outcome = "error"
 		return nil, 0, err
 	}
-	settings := s.loadFeedDiscoverySettings(ctx, userID)
 	resolvedLoc, err := s.ResolveEffectiveViewerLocation(ctx, userID, nil)
 	if err != nil {
 		log.Printf("[location] search_effective_location_lookup_failed user_id=%s err=%v", userID, err)
@@ -872,21 +834,18 @@ func (s *FeedService) SearchContent(ctx context.Context, userID uuid.UUID, query
 	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
 	out = s.filterFeedItems(out, hiddenContents, hiddenCreators, nil)
 	s.applyViewerDistances(out, rankingLoc)
-	out = s.applyGigRadiusPolicy(out, settings, rankingLoc)
 	rerankOutcome := s.rerankCandidatesWithML(
 		ctx,
 		userID,
 		feedv1.RankingSurface_RANKING_SURFACE_SEARCH_CONTENT,
 		feedv1.FeedType_FEED_TYPE_UNSPECIFIED,
 		out,
-		settings,
 		rankingLoc,
 		candidateLimit,
 		applyContentIDDedupOnly,
 	)
 	out = rerankOutcome.Items
 	s.applyViewerDistances(out, rankingLoc)
-	out = s.applyGigRadiusPolicy(out, settings, rankingLoc)
 	out, err = s.filterBlockedFeedContents(ctx, userID, out)
 	if err != nil {
 		outcome = "error"
@@ -922,7 +881,6 @@ func (s *FeedService) GetDiscoverHome(ctx context.Context, userID uuid.UUID, loc
 		observability.RecordSurfaceRequest("discover_home", outcome, time.Since(startedAt))
 	}()
 	pageSize := normalizeDiscoverHomePageSize(requestedPageSize)
-	settings := s.loadFeedDiscoverySettings(ctx, userID)
 	resolvedLoc, err := s.ResolveEffectiveViewerLocationWithGatewayGeo(ctx, userID, loc, gatewayGeoLoc)
 	if err != nil {
 		log.Printf("[location] discover_home_effective_location_lookup_failed user_id=%s err=%v", userID, err)
@@ -931,9 +889,9 @@ func (s *FeedService) GetDiscoverHome(ctx context.Context, userID uuid.UUID, loc
 	observeSurfaceLocationState("discover_home", resolvedLoc)
 	rankingLoc := freshRankingLocation(resolvedLoc)
 	preciseLoc := preciseFreshRankingLocation(resolvedLoc)
-	baseVariant := discoverHomeVariant(settings, resolvedLoc, pageSize)
+	baseVariant := discoverHomeVariant(resolvedLoc, pageSize)
 	variant := rankerVariant(baseVariant, s.deterministicRankerVariant())
-	if s.isMLEnabledForUser(feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_GIGS, userID) {
+	if s.isMLEnabledForUser(feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS, userID) {
 		variant = rankerVariant(baseVariant, s.configuredMLRankerVariant())
 	}
 	if s.cache != nil {
@@ -948,7 +906,7 @@ func (s *FeedService) GetDiscoverHome(ctx context.Context, userID uuid.UUID, loc
 		observability.RecordSurfaceCache("discover_home", rankerMetricLabel(variant), false)
 	}
 
-	home, ranker, err := s.buildDiscoverHome(ctx, userID, settings, resolvedLoc, rankingLoc, preciseLoc, pageSize)
+	home, ranker, err := s.buildDiscoverHome(ctx, userID, resolvedLoc, rankingLoc, preciseLoc, pageSize)
 	if err != nil {
 		outcome = "error"
 		return nil, err
@@ -991,7 +949,6 @@ func (s *FeedService) GetDiscoverSection(ctx context.Context, userID uuid.UUID, 
 		return nil, errutil.ErrInvalidInput
 	}
 	page, pageSize = normalizeDiscoverSectionPagination(page, pageSize)
-	settings := s.loadFeedDiscoverySettings(ctx, userID)
 	resolvedLoc, err := s.ResolveEffectiveViewerLocationWithGatewayGeo(ctx, userID, loc, gatewayGeoLoc)
 	if err != nil {
 		log.Printf("[location] discover_section_effective_location_lookup_failed user_id=%s section_type=%s err=%v", userID, sectionType, err)
@@ -1000,9 +957,9 @@ func (s *FeedService) GetDiscoverSection(ctx context.Context, userID uuid.UUID, 
 	observeSurfaceLocationState("discover_section", resolvedLoc)
 	rankingLoc := freshRankingLocation(resolvedLoc)
 	preciseLoc := preciseFreshRankingLocation(resolvedLoc)
-	baseVariant := discoverSectionVariant(sectionType, settings, resolvedLoc, page, pageSize)
+	baseVariant := discoverSectionVariant(sectionType, resolvedLoc, page, pageSize)
 	variant := rankerVariant(baseVariant, s.deterministicRankerVariant())
-	if s.isMLEnabledForUser(feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_GIGS, userID) {
+	if s.isMLEnabledForUser(feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS, userID) {
 		variant = rankerVariant(baseVariant, s.configuredMLRankerVariant())
 	}
 	if s.cache != nil {
@@ -1017,7 +974,7 @@ func (s *FeedService) GetDiscoverSection(ctx context.Context, userID uuid.UUID, 
 		observability.RecordSurfaceCache("discover_section", rankerMetricLabel(variant), false)
 	}
 
-	sectionPage, ranker, err := s.buildDiscoverSectionPage(ctx, userID, sectionType, settings, resolvedLoc, rankingLoc, preciseLoc, page, pageSize)
+	sectionPage, ranker, err := s.buildDiscoverSectionPage(ctx, userID, sectionType, resolvedLoc, rankingLoc, preciseLoc, page, pageSize)
 	if err != nil {
 		outcome = "error"
 		return nil, err
@@ -1052,14 +1009,12 @@ func (s *FeedService) GetDiscoverSection(ctx context.Context, userID uuid.UUID, 
 func (s *FeedService) buildDiscoverHome(
 	ctx context.Context,
 	userID uuid.UUID,
-	settings models.FeedDiscoverySettings,
 	resolvedLoc *ResolvedViewerLocation,
 	rankingLoc *models.Location,
 	preciseLoc *models.Location,
 	requestedPageSize int,
 ) (*models.DiscoverHome, string, error) {
-	policySettings := locationPolicySettings(settings, resolvedLoc)
-	candidates, err := s.loadDiscoverCandidates(ctx, userID, rankingLoc, policySettings, discoverCandidatePoolLimit(discoverRecommendedLimit+discoverVideosLimit))
+	candidates, err := s.loadDiscoverCandidates(ctx, userID, rankingLoc, discoverCandidatePoolLimit(discoverRecommendedLimit+discoverVideosLimit))
 	if err != nil {
 		return nil, "", err
 	}
@@ -1069,7 +1024,7 @@ func (s *FeedService) buildDiscoverHome(
 	ranker := s.deterministicRankerVariant()
 
 	if section, _ := s.buildRecommendedDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, discoverHomeLimit(requestedPageSize, discoverRecommendedLimit)); len(section.FeedItems) > 0 {
-		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, policySettings, preciseLoc)
+		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, preciseLoc)
 		section.FeedItems = rerankOutcome.Items
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
 		sections = append(sections, section)
@@ -1079,7 +1034,7 @@ func (s *FeedService) buildDiscoverHome(
 	videosSection, _ := s.buildVideosDiscoverSection(ctx, userID, candidates, seenContentIDs, rankingLoc, videosLimit)
 	videosSection = s.fillDiscoverVideosSection(ctx, userID, videosSection, candidates, rankingLoc, videosLimit)
 	if len(videosSection.FeedItems) > 0 {
-		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, videosSection.Type, videosSection.FeedItems, policySettings, preciseLoc)
+		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, videosSection.Type, videosSection.FeedItems, preciseLoc)
 		videosSection.FeedItems = rerankOutcome.Items
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
 		sections = append(sections, videosSection)
@@ -1098,7 +1053,7 @@ func (s *FeedService) buildDiscoverHome(
 	s.applyViewerDistancesToSections(sections, preciseLoc)
 	return &models.DiscoverHome{
 		Sections: sections,
-		Notice:   discoverNoticeForContext(settings, resolvedLoc, false),
+		Notice:   discoverNoticeForContext(resolvedLoc),
 	}, ranker, nil
 }
 
@@ -1106,22 +1061,19 @@ func (s *FeedService) buildDiscoverSectionPage(
 	ctx context.Context,
 	userID uuid.UUID,
 	sectionType string,
-	settings models.FeedDiscoverySettings,
 	resolvedLoc *ResolvedViewerLocation,
 	rankingLoc *models.Location,
 	preciseLoc *models.Location,
 	page, pageSize int,
 ) (*models.DiscoverSectionPage, string, error) {
-	policySettings := locationPolicySettings(settings, resolvedLoc)
-	candidates, err := s.loadDiscoverCandidates(ctx, userID, rankingLoc, policySettings, discoverCandidatePoolLimit(page*pageSize))
+	candidates, err := s.loadDiscoverCandidates(ctx, userID, rankingLoc, discoverCandidatePoolLimit(page*pageSize))
 	if err != nil {
 		return nil, "", err
 	}
 
 	var (
-		section  models.DiscoverSection
-		total    int64
-		noNearby bool
+		section models.DiscoverSection
+		total   int64
 	)
 
 	switch sectionType {
@@ -1138,7 +1090,7 @@ func (s *FeedService) buildDiscoverSectionPage(
 	}
 	ranker := s.deterministicRankerVariant()
 	if len(section.FeedItems) > 0 {
-		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, policySettings, preciseLoc)
+		rerankOutcome := s.rerankDiscoverSectionItems(ctx, userID, section.Type, section.FeedItems, preciseLoc)
 		section.FeedItems = rerankOutcome.Items
 		ranker = mergeRankerVariants(ranker, rerankOutcome.Ranker)
 	}
@@ -1150,7 +1102,7 @@ func (s *FeedService) buildDiscoverSectionPage(
 	return &models.DiscoverSectionPage{
 		Section: pagedSection,
 		Total:   total,
-		Notice:  discoverNoticeForContext(settings, resolvedLoc, noNearby),
+		Notice:  discoverNoticeForContext(resolvedLoc),
 	}, ranker, nil
 }
 
@@ -1158,13 +1110,11 @@ func (s *FeedService) loadDiscoverCandidates(
 	ctx context.Context,
 	userID uuid.UUID,
 	rankingLoc *models.Location,
-	settings models.FeedDiscoverySettings,
 	candidateLimit int,
 ) ([]models.FeedContent, error) {
 	candidateIDs, err := s.collectDiscoverCandidateIDs(
 		ctx,
 		rankingLoc,
-		settings,
 		candidateLimit,
 	)
 	if err != nil {
@@ -1179,17 +1129,16 @@ func (s *FeedService) loadDiscoverCandidates(
 	hiddenCreators, _ := s.feedRepo.GetHiddenCreatorIDs(ctx, userID)
 	candidates = s.filterFeedItems(candidates, hiddenContents, hiddenCreators, nil)
 	s.applyViewerDistances(candidates, rankingLoc)
-	return s.applyGigRadiusPolicy(candidates, settings, rankingLoc), nil
+	return candidates, nil
 }
 
 func (s *FeedService) collectDiscoverCandidateIDs(
 	ctx context.Context,
 	rankingLoc *models.Location,
-	settings models.FeedDiscoverySettings,
 	limit int,
 ) ([]string, error) {
 	limit = maxInt(limit, 1)
-	seedRadiusKm := s.candidateSeedRadiusKm(settings)
+	seedRadiusKm := s.candidateSeedRadiusKm()
 	orderedIDs := make([]string, 0, limit*3)
 	seen := make(map[string]struct{}, limit*3)
 
@@ -1521,12 +1470,7 @@ func (s *FeedService) resolveDiscoverFollowRelationships(ctx context.Context, vi
 }
 
 func isDiscoverMediaCandidate(candidate models.FeedContent) bool {
-	switch strings.ToLower(strings.TrimSpace(candidate.ContentType)) {
-	case "video_post", "gig_post":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(candidate.ContentType), "video_post")
 }
 
 func paginateDiscoverSection(section models.DiscoverSection, page, pageSize int) models.DiscoverSection {
@@ -1889,13 +1833,8 @@ func (s *FeedService) applyContentProjection(video *models.FeedContent, content 
 	}
 }
 
-func contentTypeFromContentProto(v contentv1.ContentType) string {
-	switch v {
-	case contentv1.ContentType_CONTENT_TYPE_GIG_POST:
-		return "gig_post"
-	default:
-		return "video_post"
-	}
+func contentTypeFromContentProto(_ contentv1.ContentType) string {
+	return "video_post"
 }
 
 func visibilityStateFromContentProto(state contentv1.ContentState, visibility contentv1.ContentVisibility) string {
@@ -2112,7 +2051,6 @@ func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.Fee
 	}
 }
 
-
 func filterPlayablePublicFeedContents(items []models.FeedContent) []models.FeedContent {
 	if len(items) == 0 {
 		return items
@@ -2210,7 +2148,7 @@ func (s *FeedService) batchGetFeedContentsByContentIDs(ctx context.Context, cont
 }
 
 // GetFeedContentByContentID builds a canonical FeedContent payload for a single content_id.
-// It relies on content-service as the source of truth and enriches counts/creator/gig.
+// It relies on content-service as the source of truth and enriches counts/creator.
 func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID string, requestingUserID *uuid.UUID) (*models.FeedContent, error) {
 	if s.contentClient == nil {
 		return nil, errutil.ErrUnavailable
@@ -2628,33 +2566,19 @@ func isSupportedDiscoverSectionType(sectionType string) bool {
 	}
 }
 
-func discoverNoticeForContext(settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation, noNearby bool) *models.DiscoverHomeNotice {
+func discoverNoticeForContext(resolvedLoc *ResolvedViewerLocation) *models.DiscoverHomeNotice {
 	if isCoarseIPLocation(resolvedLoc) {
 		return &models.DiscoverHomeNotice{
 			Type:    models.DiscoverNoticeLocationStale,
 			Title:   "Precise location improves nearby results",
-			Message: "Turn on precise location to see exact nearby gigs and distance badges.",
+			Message: "Turn on precise location to see exact nearby results and distance badges.",
 		}
 	}
 	if resolvedLoc != nil && !resolvedLoc.FreshForRanking {
 		return &models.DiscoverHomeNotice{
 			Type:    models.DiscoverNoticeLocationStale,
 			Title:   "Refresh location",
-			Message: "We could not verify your current location, so nearby gigs are limited.",
-		}
-	}
-	if noNearby && resolvedLoc != nil && resolvedLoc.FreshForRanking {
-		return &models.DiscoverHomeNotice{
-			Type:    models.DiscoverNoticeNoNearbyGigs,
-			Title:   "No nearby gigs",
-			Message: "Try increasing your gig radius or check back later.",
-		}
-	}
-	if resolvedLoc == nil && settings.ShowOnlyNearbyGigs {
-		return &models.DiscoverHomeNotice{
-			Type:    models.DiscoverNoticeMissingLocation,
-			Title:   "Enable location",
-			Message: "Turn on location to discover nearby gigs.",
+			Message: "We could not verify your current location, so nearby results are limited.",
 		}
 	}
 	return nil
@@ -2792,68 +2716,6 @@ func (s *FeedService) applyViewerDistancesToSections(sections []models.DiscoverS
 	}
 }
 
-func (s *FeedService) loadFeedDiscoverySettings(ctx context.Context, userID uuid.UUID) models.FeedDiscoverySettings {
-	settings := defaultFeedDiscoverySettings()
-	if userID == uuid.Nil {
-		return settings
-	}
-	if s.cache != nil {
-		cached, err := s.cache.GetFeedDiscoverySettings(ctx, userID)
-		if err != nil {
-			log.Printf("[discovery_settings] cache_read_failed user_id=%s err=%v", userID, err)
-		} else if cached != nil {
-			return normalizeFeedDiscoverySettings(*cached)
-		}
-	}
-	if s.userClient == nil {
-		return settings
-	}
-	fetched, err := s.userClient.GetFeedDiscoverySettings(ctx, userID)
-	if err != nil {
-		log.Printf("[discovery_settings] lookup_failed user_id=%s err=%v", userID, err)
-		return settings
-	}
-	if fetched == nil {
-		return settings
-	}
-	settings = normalizeFeedDiscoverySettings(*fetched)
-	if s.cache != nil {
-		cachedSettings := settings
-		if err := s.cache.SetFeedDiscoverySettings(ctx, userID, &cachedSettings, discoverySettingsCacheTTL); err != nil {
-			log.Printf("[discovery_settings] cache_write_failed user_id=%s err=%v", userID, err)
-		}
-	}
-	return settings
-}
-
-func normalizeFeedDiscoverySettings(settings models.FeedDiscoverySettings) models.FeedDiscoverySettings {
-	settings.GigRadiusKm = normalizeGigRadiusKm(settings.GigRadiusKm)
-	return settings
-}
-
-func normalizeGigRadiusKm(radiusKm int32) int32 {
-	if radiusKm <= 0 {
-		return defaultGigRadiusKm
-	}
-	closest := defaultGigRadiusKm
-	closestDistance := absInt32(closest - radiusKm)
-	for _, option := range allowedGigRadiusKm {
-		optionDistance := absInt32(option - radiusKm)
-		if optionDistance < closestDistance || (optionDistance == closestDistance && option > closest) {
-			closest = option
-			closestDistance = optionDistance
-		}
-	}
-	return closest
-}
-
-func absInt32(value int32) int32 {
-	if value < 0 {
-		return -value
-	}
-	return value
-}
-
 func freshRankingLocation(resolvedLoc *ResolvedViewerLocation) *models.Location {
 	if resolvedLoc == nil || !resolvedLoc.FreshForRanking {
 		return nil
@@ -2872,13 +2734,6 @@ func isCoarseIPLocation(resolvedLoc *ResolvedViewerLocation) bool {
 	return resolvedLoc != nil && resolvedLoc.Source == viewerLocationSourceIP
 }
 
-func locationPolicySettings(settings models.FeedDiscoverySettings, resolvedLoc *ResolvedViewerLocation) models.FeedDiscoverySettings {
-	if isCoarseIPLocation(resolvedLoc) {
-		settings.ShowOnlyNearbyGigs = false
-	}
-	return settings
-}
-
 func (s *FeedService) applyViewerDistances(videos []models.FeedContent, viewerLoc *models.Location) int {
 	populated := 0
 	for i := range videos {
@@ -2895,14 +2750,6 @@ func (s *FeedService) applyViewerDistances(videos []models.FeedContent, viewerLo
 		populated++
 	}
 	return populated
-}
-
-func (s *FeedService) applyGigRadiusPolicy(
-	videos []models.FeedContent,
-	settings models.FeedDiscoverySettings,
-	viewerLoc *models.Location,
-) []models.FeedContent {
-	return videos
 }
 
 func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedContent, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedContent {
@@ -2982,8 +2829,11 @@ func rankingLocationForFeedItem(video models.FeedContent) (*models.Location, boo
 	return nil, false
 }
 
-func shouldExposeExactDistance(video models.FeedContent) bool {
-	return strings.EqualFold(strings.TrimSpace(video.ContentType), "gig_post")
+// shouldExposeExactDistance reports whether a feed item may surface an exact
+// viewer->content distance. Exact distance was a gig-only affordance; videos
+// never expose it, so this is always false post gig-removal.
+func shouldExposeExactDistance(_ models.FeedContent) bool {
+	return false
 }
 
 func nullStringValue(value sql.NullString) string {
@@ -3185,27 +3035,6 @@ func (s *FeedService) invalidateLocationSensitiveFeeds(ctx context.Context, user
 	}
 	if err := s.cache.DeleteDiscoverSection(ctx, userID); err != nil {
 		log.Printf("[location] discover_section_invalidation_failed user_id=%s err=%v", userID, err)
-	}
-}
-
-func (s *FeedService) invalidateDiscoverySettingsSensitiveFeeds(ctx context.Context, userID uuid.UUID) {
-	if s.cache == nil {
-		return
-	}
-	observability.IncDiscoverySettingsInvalidation()
-	if err := s.cache.DeleteFeedDiscoverySettings(ctx, userID); err != nil {
-		log.Printf("[discovery_settings] cache_delete_failed user_id=%s err=%v", userID, err)
-	}
-	for _, feedType := range []string{models.FeedTypeFYP, models.FeedTypeFollowing} {
-		if err := s.cache.InvalidateFeed(ctx, userID, feedType, ""); err != nil {
-			log.Printf("[discovery_settings] feed_invalidation_failed user_id=%s feed_type=%s err=%v", userID, feedType, err)
-		}
-	}
-	if err := s.cache.DeleteDiscoverHome(ctx, userID); err != nil {
-		log.Printf("[discovery_settings] discover_home_invalidation_failed user_id=%s err=%v", userID, err)
-	}
-	if err := s.cache.DeleteDiscoverSection(ctx, userID); err != nil {
-		log.Printf("[discovery_settings] discover_section_invalidation_failed user_id=%s err=%v", userID, err)
 	}
 }
 

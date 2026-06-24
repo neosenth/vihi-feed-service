@@ -89,8 +89,7 @@ func (s *FeedService) isMLEnabledForSurface(surface feedv1.RankingSurface) bool 
 		return s.mlConfig.EnableFYPRerank
 	case feedv1.RankingSurface_RANKING_SURFACE_FOLLOWING:
 		return s.mlConfig.EnableFollowingRerank
-	case feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_GIGS,
-		feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS:
+	case feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS:
 		return s.mlConfig.EnableDiscoverRerank
 	case feedv1.RankingSurface_RANKING_SURFACE_SEARCH_CONTENT:
 		return s.mlConfig.EnableSearchRerank
@@ -108,8 +107,7 @@ func (s *FeedService) mlRolloutPercentForSurface(surface feedv1.RankingSurface) 
 		return s.mlConfig.RolloutPercentFYP
 	case feedv1.RankingSurface_RANKING_SURFACE_FOLLOWING:
 		return s.mlConfig.RolloutPercentFollowing
-	case feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_GIGS,
-		feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS:
+	case feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS:
 		return s.mlConfig.RolloutPercentDiscover
 	case feedv1.RankingSurface_RANKING_SURFACE_SEARCH_CONTENT:
 		return s.mlConfig.RolloutPercentSearch
@@ -175,20 +173,12 @@ func viewerLocationProto(loc *models.Location) *feedv1.Location {
 	}
 }
 
-func discoveryPolicyProto(settings models.FeedDiscoverySettings) *feedv1.DiscoveryPolicyContext {
-	return &feedv1.DiscoveryPolicyContext{
-		ShowOnlyNearbyGigs: settings.ShowOnlyNearbyGigs,
-		GigRadiusKm:        settings.GigRadiusKm,
-	}
-}
-
 func (s *FeedService) rerankCandidatesWithML(
 	ctx context.Context,
 	userID uuid.UUID,
 	surface feedv1.RankingSurface,
 	feedType feedv1.FeedType,
 	candidates []models.FeedContent,
-	settings models.FeedDiscoverySettings,
 	viewerLoc *models.Location,
 	candidatePoolLimit int,
 	applyDiversity func([]models.FeedContent) []models.FeedContent,
@@ -237,7 +227,6 @@ func (s *FeedService) rerankCandidatesWithML(
 		FeedType:              feedType,
 		ViewerLocation:        viewerLocationProto(viewerLoc),
 		Surface:               surface,
-		DiscoveryPolicy:       discoveryPolicyProto(settings),
 		CandidateContentIDs:   candidateIDs,
 		IncludeScoreBreakdown: includeBreakdown,
 		RequestID:             requestID,
@@ -500,8 +489,6 @@ func searchCandidatePoolLimit(limit int) int {
 
 func discoverSectionSurface(sectionType string) (feedv1.RankingSurface, bool) {
 	switch sectionType {
-	case models.DiscoverSectionUrgentGigs, models.DiscoverSectionNearbyGigs, models.DiscoverSectionRemoteAndHybridGigs:
-		return feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_GIGS, true
 	case models.DiscoverSectionVideos:
 		return feedv1.RankingSurface_RANKING_SURFACE_DISCOVER_HOME_VIDEOS, true
 	default:
@@ -514,7 +501,6 @@ func (s *FeedService) rerankDiscoverSectionItems(
 	userID uuid.UUID,
 	sectionType string,
 	items []models.FeedContent,
-	settings models.FeedDiscoverySettings,
 	rankingLoc *models.Location,
 ) mlRerankOutcome {
 	surface, ok := discoverSectionSurface(sectionType)
@@ -530,7 +516,6 @@ func (s *FeedService) rerankDiscoverSectionItems(
 		surface,
 		feedv1.FeedType_FEED_TYPE_UNSPECIFIED,
 		items,
-		settings,
 		rankingLoc,
 		discoverSectionCandidatePoolTarget,
 		applyContentIDDedupOnly,
@@ -560,12 +545,11 @@ func (s *FeedService) loadForYouCandidates(
 	ctx context.Context,
 	userID uuid.UUID,
 	rankingLoc *models.Location,
-	settings models.FeedDiscoverySettings,
 	candidateLimit int,
 ) ([]models.FeedContent, error) {
 	candidateIDs := make([]string, 0, candidateLimit)
 	seen := make(map[string]struct{}, candidateLimit)
-	seedRadiusKm := s.candidateSeedRadiusKm(settings)
+	seedRadiusKm := s.candidateSeedRadiusKm()
 
 	if rankingLoc != nil && s.contentScoreRepo != nil {
 		scores, err := s.contentScoreRepo.GetNearbyContents(
@@ -630,18 +614,13 @@ func (s *FeedService) loadForYouCandidates(
 	return s.batchGetFeedContentsByContentIDs(ctx, candidateIDs, requester)
 }
 
-func (s *FeedService) candidateSeedRadiusKm(
-	settings models.FeedDiscoverySettings,
-) float64 {
+func (s *FeedService) candidateSeedRadiusKm() float64 {
 	radiusKm := s.config.DefaultNearbyRadiusKm
-	if settings.GigRadiusKm > 0 {
-		radiusKm = float64(settings.GigRadiusKm)
-	}
 	if s.config.MaxNearbyRadiusKm > 0 && radiusKm > s.config.MaxNearbyRadiusKm {
 		radiusKm = s.config.MaxNearbyRadiusKm
 	}
 	if radiusKm <= 0 {
-		return float64(defaultGigRadiusKm)
+		return 15
 	}
 	return radiusKm
 }

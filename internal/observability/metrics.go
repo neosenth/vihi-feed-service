@@ -91,12 +91,6 @@ var (
 			Help: "Location-driven cache invalidations.",
 		},
 	)
-	feedDiscoverySettingsInvalidationTotal = prometheus.NewCounter(
-		prometheus.CounterOpts{
-			Name: "feed_discovery_settings_invalidation_total",
-			Help: "Discovery-settings-driven cache invalidations.",
-		},
-	)
 	feedRateLimitRejectionsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "feed_rate_limit_rejections_total",
@@ -134,7 +128,6 @@ func init() {
 			feedSurfaceEmptyResultsTotal,
 			feedSurfaceLocationStateTotal,
 			feedLocationInvalidationTotal,
-			feedDiscoverySettingsInvalidationTotal,
 			feedRateLimitRejectionsTotal,
 			feedRateLimitErrorsTotal,
 			feedSoftDependencyState,
@@ -190,10 +183,6 @@ func RecordLocationState(surface, state string) {
 
 func IncLocationInvalidation() {
 	feedLocationInvalidationTotal.Inc()
-}
-
-func IncDiscoverySettingsInvalidation() {
-	feedDiscoverySettingsInvalidationTotal.Inc()
 }
 
 func IncRateLimitRejection(procedure string) {

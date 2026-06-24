@@ -80,15 +80,9 @@ func (f *fakeFeedProjectionStore) DeleteContentFromFeeds(_ context.Context, cont
 }
 
 type fakeConsumerFeedCache struct {
-	deletedSettings []uuid.UUID
 	deletedHomes    []uuid.UUID
 	deletedSections []uuid.UUID
 	invalidations   []string
-}
-
-func (f *fakeConsumerFeedCache) DeleteFeedDiscoverySettings(_ context.Context, userID uuid.UUID) error {
-	f.deletedSettings = append(f.deletedSettings, userID)
-	return nil
 }
 
 func (f *fakeConsumerFeedCache) DeleteDiscoverHome(_ context.Context, userID uuid.UUID) error {
@@ -419,43 +413,6 @@ func TestHandleVideoCreatedEvent_SkipsDuplicateEventID(t *testing.T) {
 	}
 	if repo.upsertedScores[0].ContentID != contentID {
 		t.Fatalf("expected content %s, got %s", contentID, repo.upsertedScores[0].ContentID)
-	}
-}
-
-func TestHandleDiscoverySettingsUpdatedEvent_InvalidatesSettingsAndPersonalizedFeeds(t *testing.T) {
-	feedCache := &fakeConsumerFeedCache{}
-	c := &EventsConsumer{feedCache: feedCache}
-	userID := uuid.New()
-	payload, err := json.Marshal(map[string]any{
-		"user_id": userID.String(),
-	})
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-
-	if err := c.handleDiscoverySettingsUpdatedEvent(context.Background(), payload); err != nil {
-		t.Fatalf("handleDiscoverySettingsUpdatedEvent returned error: %v", err)
-	}
-	if len(feedCache.deletedSettings) != 1 || feedCache.deletedSettings[0] != userID {
-		t.Fatalf("expected discovery settings cache invalidation for %s, got %#v", userID, feedCache.deletedSettings)
-	}
-	if len(feedCache.deletedHomes) != 1 || feedCache.deletedHomes[0] != userID {
-		t.Fatalf("expected discover home cache invalidation for %s, got %#v", userID, feedCache.deletedHomes)
-	}
-	if len(feedCache.deletedSections) != 1 || feedCache.deletedSections[0] != userID {
-		t.Fatalf("expected discover section cache invalidation for %s, got %#v", userID, feedCache.deletedSections)
-	}
-	expected := map[string]bool{
-		models.FeedTypeFYP + ":":       true,
-		models.FeedTypeFollowing + ":": true,
-	}
-	if len(feedCache.invalidations) != len(expected) {
-		t.Fatalf("expected personalized feed invalidations, got %v", feedCache.invalidations)
-	}
-	for _, invalidation := range feedCache.invalidations {
-		if !expected[invalidation] {
-			t.Fatalf("unexpected invalidation %q", invalidation)
-		}
 	}
 }
 

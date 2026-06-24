@@ -649,8 +649,6 @@ func discoverNoticeTypeToProto(noticeType string) feedv1.DiscoverHomeNoticeType 
 		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_MISSING_LOCATION
 	case models.DiscoverNoticeLocationStale:
 		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_LOCATION_STALE
-	case models.DiscoverNoticeNoNearbyGigs:
-		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_NO_NEARBY_GIGS
 	default:
 		return feedv1.DiscoverHomeNoticeType_DISCOVER_HOME_NOTICE_TYPE_UNSPECIFIED
 	}

@@ -74,10 +74,8 @@ type NearbyRecipient struct {
 }
 
 // GetNearbyRecipientsWithinRadius returns users whose last-known location is
-// within their OWN gig radius preference (default defaultRadiusKm, capped at
-// maxRadiusKm) of the given point, ordered nearest-first. This powers the
-// aggressive new-gig geo notification lane: a user is a candidate when the gig
-// falls inside the radius they care about.
+// within the given radius (defaultRadiusKm, capped at maxRadiusKm) of the
+// point, ordered nearest-first.
 func (r *LocationRepository) GetNearbyRecipientsWithinRadius(ctx context.Context, lat, lng, maxRadiusKm float64, defaultRadiusKm, limit int) ([]NearbyRecipient, error) {
 	query := `
 		SELECT ul.user_id,
@@ -86,11 +84,10 @@ func (r *LocationRepository) GetNearbyRecipientsWithinRadius(ctx context.Context
 			       ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY
 		       ) / 1000.0 AS distance_km
 		FROM user_locations ul
-		LEFT JOIN user_discovery_settings_proj ds ON ds.user_id = ul.user_id
 		WHERE ST_DWithin(
 			ul.location,
 			ST_SetSRID(ST_MakePoint($2, $1), 4326)::GEOGRAPHY,
-			LEAST(COALESCE(ds.gig_radius_km, $4), $3) * 1000
+			LEAST($4, $3) * 1000
 		)
 		ORDER BY distance_km
 		LIMIT $5

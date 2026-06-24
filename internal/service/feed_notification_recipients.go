@@ -258,24 +258,5 @@ func (s *FeedService) isNotificationRecipientEligible(
 	if blocked {
 		return false, nil
 	}
-
-	settings := s.loadFeedDiscoverySettings(ctx, viewerID)
-	resolvedLoc, err := s.ResolveEffectiveViewerLocation(ctx, viewerID, nil)
-	if err != nil {
-		log.Printf("[notification_recipients] effective_location_lookup_failed viewer_id=%s err=%v", viewerID, err)
-		resolvedLoc = nil
-	}
-	rankingLoc := freshRankingLocation(resolvedLoc)
-	candidate := item
-	candidate.DistanceKm = 0
-	if rankingLoc != nil && candidate.Location != nil {
-		candidate.DistanceKm = haversineDistance(
-			rankingLoc.Latitude,
-			rankingLoc.Longitude,
-			candidate.Location.Latitude,
-			candidate.Location.Longitude,
-		)
-	}
-	filtered := s.applyGigRadiusPolicy([]models.FeedContent{candidate}, settings, rankingLoc)
-	return len(filtered) > 0, nil
+	return true, nil
 }
