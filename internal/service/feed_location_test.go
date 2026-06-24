@@ -517,78 +517,6 @@ func TestUpdateUserLocation_RejectsInvalidCoordinates(t *testing.T) {
 	}
 }
 
-func TestApplyGigRadiusPolicy_FiltersOnlyOutOfRadiusOnSiteGigs(t *testing.T) {
-	svc := &FeedService{}
-	viewerLoc := &models.Location{Latitude: 12.9716, Longitude: 77.5946}
-	candidates := []models.FeedContent{
-		{
-			ContentID:   "onsite-near",
-			Location:    &models.Location{Latitude: 12.9720, Longitude: 77.5946},
-			GigSummary:  &models.GigSummary{GigType: gigTypeOnsite},
-			DistanceKm:  1,
-			ContentType: "gig_post",
-		},
-		{
-			ContentID:   "onsite-far",
-			Location:    &models.Location{Latitude: 13.2716, Longitude: 77.5946},
-			GigSummary:  &models.GigSummary{GigType: gigTypeOnsite},
-			DistanceKm:  33,
-			ContentType: "gig_post",
-		},
-		{
-			ContentID:   "remote",
-			GigSummary:  &models.GigSummary{GigType: gigTypeRemote},
-			ContentType: "gig_post",
-		},
-		{
-			ContentID:   "hybrid",
-			GigSummary:  &models.GigSummary{GigType: gigTypeHybrid},
-			ContentType: "gig_post",
-		},
-		{
-			ContentID:   "normal",
-			ContentType: "video_post",
-		},
-	}
-
-	filtered := svc.applyGigRadiusPolicy(candidates, models.FeedDiscoverySettings{
-		ShowOnlyNearbyGigs: true,
-		GigRadiusKm:        25,
-	}, viewerLoc)
-
-	if len(filtered) != 4 {
-		t.Fatalf("expected 4 items after filtering, got %d", len(filtered))
-	}
-	for _, item := range filtered {
-		if item.ContentID == "onsite-far" {
-			t.Fatal("expected out-of-radius on-site gig to be filtered")
-		}
-	}
-}
-
-func TestApplyGigRadiusPolicy_SuppressesOnSiteWithoutFreshViewerLocation(t *testing.T) {
-	svc := &FeedService{}
-	candidates := []models.FeedContent{
-		{ContentID: "onsite", GigSummary: &models.GigSummary{GigType: gigTypeOnsite}},
-		{ContentID: "remote", GigSummary: &models.GigSummary{GigType: gigTypeRemote}},
-		{ContentID: "normal"},
-	}
-
-	filtered := svc.applyGigRadiusPolicy(candidates, models.FeedDiscoverySettings{
-		ShowOnlyNearbyGigs: true,
-		GigRadiusKm:        25,
-	}, nil)
-
-	if len(filtered) != 2 {
-		t.Fatalf("expected on-site gig suppression without fresh location, got %d items", len(filtered))
-	}
-	for _, item := range filtered {
-		if item.ContentID == "onsite" {
-			t.Fatal("expected on-site gig to be suppressed without fresh viewer location")
-		}
-	}
-}
-
 func TestFeedVariants_DifferBySettingsAndFreshLocationBucket(t *testing.T) {
 	defaultSettings := defaultFeedDiscoverySettings()
 	nearbySettings := models.FeedDiscoverySettings{ShowOnlyNearbyGigs: true, GigRadiusKm: 25}
@@ -640,47 +568,6 @@ func TestNormalizeFeedDiscoverySettingsUsesCurrentRadiusRange(t *testing.T) {
 	})
 	if legacySettings.GigRadiusKm != 50 {
 		t.Fatalf("expected legacy radius to normalize to 50, got %d", legacySettings.GigRadiusKm)
-	}
-}
-
-func TestCoarseIPLocationDoesNotPopulatePreciseDistanceOrStrictNearbyFilter(t *testing.T) {
-	svc := &FeedService{}
-	resolved := &ResolvedViewerLocation{
-		Location:        &models.Location{Latitude: 12.9716, Longitude: 77.5946},
-		Source:          viewerLocationSourceIP,
-		FreshForRanking: true,
-	}
-	settings := models.FeedDiscoverySettings{
-		ShowOnlyNearbyGigs: true,
-		GigRadiusKm:        25,
-	}
-	candidates := []models.FeedContent{
-		{
-			ContentID:   "onsite-far",
-			Location:    &models.Location{Latitude: 13.2716, Longitude: 77.5946},
-			GigSummary:  &models.GigSummary{GigType: gigTypeOnsite},
-			DistanceKm:  33,
-			ContentType: "gig_post",
-		},
-		{
-			ContentID:   "remote",
-			GigSummary:  &models.GigSummary{GigType: gigTypeRemote},
-			ContentType: "gig_post",
-		},
-	}
-
-	filtered := svc.applyGigRadiusPolicy(candidates, locationPolicySettings(settings, resolved), freshRankingLocation(resolved))
-	if len(filtered) != 2 {
-		t.Fatalf("expected IP coarse location not to enforce nearby-only filtering, got %d items", len(filtered))
-	}
-	if preciseFreshRankingLocation(resolved) != nil {
-		t.Fatal("expected IP coarse location not to be treated as precise viewer GPS")
-	}
-	svc.applyViewerDistances(filtered, preciseFreshRankingLocation(resolved))
-	for _, item := range filtered {
-		if item.DistanceKm != 0 {
-			t.Fatalf("expected IP coarse location not to populate exact distance badges, got %f", item.DistanceKm)
-		}
 	}
 }
 

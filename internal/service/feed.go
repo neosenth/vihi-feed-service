@@ -15,7 +15,6 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/cache"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/gigclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
@@ -27,7 +26,6 @@ import (
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
-	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	"github.com/google/uuid"
 )
 
@@ -42,7 +40,6 @@ type FeedService struct {
 	interactionEnabled bool
 	contentClient      *contentclient.Client
 	userClient         blockStatusResolver
-	gigClient          *gigclient.Client
 	searchClient       popularSearchSource
 	config             *config.FeedSettings
 	mlConfig           *config.FeedMLConfig
@@ -119,14 +116,14 @@ const (
 const (
 	viewerLocationFreshTTL                = 30 * time.Minute
 	viewerLocationExpiryTTL               = 24 * time.Hour
-	viewerLocationUpdateCooldown          = 5 * time.Minute
-	viewerLocationMinDisplacementKm       = 0.25
-	viewerLocationForceRefreshKm          = 2.0
-	viewerLocationCacheTTL                = 24 * time.Hour
-	discoverySettingsCacheTTL             = 2 * time.Minute
-	discoverCacheTTL                      = 2 * time.Minute
-	defaultGigRadiusKm              int32 = 15
-	discoverDataVersion                   = "v3"
+	viewerLocationUpdateCooldown    = 5 * time.Minute
+	viewerLocationMinDisplacementKm = 0.25
+	viewerLocationForceRefreshKm    = 2.0
+	viewerLocationCacheTTL          = 24 * time.Hour
+	discoverySettingsCacheTTL       = 2 * time.Minute
+	discoverCacheTTL                = 2 * time.Minute
+	defaultGigRadiusKm        int32 = 15
+	discoverDataVersion             = "v3"
 )
 
 var allowedGigRadiusKm = []int32{1, 5, 10, 15, 25, 50}
@@ -234,7 +231,6 @@ func NewFeedService(
 	interactionEnabled bool,
 	contentClient *contentclient.Client,
 	userClient *userclient.Client,
-	gigClient *gigclient.Client,
 	searchClient *searchclient.Client,
 	cfg *config.FeedSettings,
 	mlCfg *config.FeedMLConfig,
@@ -249,7 +245,6 @@ func NewFeedService(
 		interactionEnabled: interactionEnabled,
 		contentClient:      contentClient,
 		userClient:         userClient,
-		gigClient:          gigClient,
 		searchClient:       searchClient,
 		config:             cfg,
 		mlConfig:           mlCfg,
@@ -599,7 +594,6 @@ func (s *FeedService) preparePersonalizedFeedCandidates(
 	rankingLoc *models.Location,
 ) []models.FeedContent {
 	candidates = s.canonicalizeFeedContents(ctx, candidates)
-	s.enrichWithGigSummary(ctx, userID, candidates)
 	s.applyViewerDistances(candidates, rankingLoc)
 	candidates = s.filterFeedItems(candidates, hiddenContents, hiddenCreators, seenContentIDs)
 	return s.applyGigRadiusPolicy(candidates, settings, rankingLoc)
@@ -1133,13 +1127,6 @@ func (s *FeedService) buildDiscoverSectionPage(
 	switch sectionType {
 	case models.DiscoverSectionRecommended:
 		section, total = s.buildRecommendedDiscoverSection(ctx, userID, candidates, nil, rankingLoc, page*pageSize)
-	case models.DiscoverSectionUrgentGigs:
-		section, total = buildUrgentDiscoverSection(candidates, nil, page*pageSize)
-	case models.DiscoverSectionNearbyGigs:
-		section, total = buildNearbyDiscoverSection(candidates, nil, preciseLoc, settings.GigRadiusKm, page*pageSize)
-		noNearby = total == 0 && preciseLoc != nil
-	case models.DiscoverSectionRemoteAndHybridGigs:
-		section, total = buildRemoteHybridDiscoverSection(candidates, nil, page*pageSize)
 	case models.DiscoverSectionVideos:
 		section, total = s.buildVideosDiscoverSection(ctx, userID, candidates, nil, rankingLoc, page*pageSize)
 	case models.DiscoverSectionPeople:
@@ -1206,21 +1193,6 @@ func (s *FeedService) collectDiscoverCandidateIDs(
 	orderedIDs := make([]string, 0, limit*3)
 	seen := make(map[string]struct{}, limit*3)
 
-	if s.gigClient != nil && rankingLoc != nil {
-		priorityGigs, err := s.gigClient.ListPriorityGigCandidates(
-			ctx,
-			rankingLoc.Latitude,
-			rankingLoc.Longitude,
-			seedRadiusKm,
-			priorityCandidateSeedLimit(limit),
-		)
-		if err != nil {
-			log.Printf("Discover: failed to load priority gig candidates: %v", err)
-		} else {
-			appendGigCandidateIDs(&orderedIDs, seen, priorityGigs)
-		}
-	}
-
 	if s.contentScoreRepo != nil && rankingLoc != nil {
 		scores, err := s.contentScoreRepo.GetNearbyContents(
 			ctx,
@@ -1255,113 +1227,6 @@ func (s *FeedService) collectDiscoverCandidateIDs(
 	}
 
 	return orderedIDs, nil
-}
-
-func buildUrgentDiscoverSection(candidates []models.FeedContent, seen map[string]struct{}, limit int) (models.DiscoverSection, int64) {
-	items := make([]models.FeedContent, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.GigSummary == nil || !strings.EqualFold(candidate.ContentType, "gig_post") {
-			continue
-		}
-		if strings.TrimSpace(candidate.GigSummary.Urgency) != "urgent" {
-			continue
-		}
-		if seen != nil {
-			if _, exists := seen[candidate.ContentID]; exists {
-				continue
-			}
-		}
-		items = append(items, candidate)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		return compareByDistanceRecency(items[i], items[j])
-	})
-	total := int64(len(items))
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-	markSeenContentIDs(seen, items)
-	return models.DiscoverSection{
-		Type:      models.DiscoverSectionUrgentGigs,
-		Title:     "Urgent Gigs",
-		HasMore:   total > int64(len(items)),
-		FeedItems: items,
-	}, total
-}
-
-func buildNearbyDiscoverSection(candidates []models.FeedContent, seen map[string]struct{}, rankingLoc *models.Location, radiusKm int32, limit int) (models.DiscoverSection, int64) {
-	if rankingLoc == nil {
-		return models.DiscoverSection{
-			Type:  models.DiscoverSectionNearbyGigs,
-			Title: "Nearby Gigs",
-		}, 0
-	}
-	maxDistanceKm := float64(radiusKm)
-	if maxDistanceKm <= 0 {
-		maxDistanceKm = float64(defaultGigRadiusKm)
-	}
-
-	items := make([]models.FeedContent, 0, len(candidates))
-	for _, candidate := range candidates {
-		if normalizedGigType(candidate.GigSummary) != gigTypeOnsite {
-			continue
-		}
-		if candidate.Location == nil || candidate.DistanceKm > maxDistanceKm {
-			continue
-		}
-		if seen != nil {
-			if _, exists := seen[candidate.ContentID]; exists {
-				continue
-			}
-		}
-		items = append(items, candidate)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].DistanceKm != items[j].DistanceKm {
-			return items[i].DistanceKm < items[j].DistanceKm
-		}
-		return items[j].CreatedAt.After(items[i].CreatedAt)
-	})
-	total := int64(len(items))
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-	markSeenContentIDs(seen, items)
-	return models.DiscoverSection{
-		Type:      models.DiscoverSectionNearbyGigs,
-		Title:     "Nearby Gigs",
-		HasMore:   total > int64(len(items)),
-		FeedItems: items,
-	}, total
-}
-
-func buildRemoteHybridDiscoverSection(candidates []models.FeedContent, seen map[string]struct{}, limit int) (models.DiscoverSection, int64) {
-	items := make([]models.FeedContent, 0, len(candidates))
-	for _, candidate := range candidates {
-		switch normalizedGigType(candidate.GigSummary) {
-		case gigTypeRemote, gigTypeHybrid:
-			if seen != nil {
-				if _, exists := seen[candidate.ContentID]; exists {
-					continue
-				}
-			}
-			items = append(items, candidate)
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		return compareByRecencyEngagement(items[i], items[j])
-	})
-	total := int64(len(items))
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-	markSeenContentIDs(seen, items)
-	return models.DiscoverSection{
-		Type:      models.DiscoverSectionRemoteAndHybridGigs,
-		Title:     "Remote & Hybrid",
-		HasMore:   total > int64(len(items)),
-		FeedItems: items,
-	}, total
 }
 
 func (s *FeedService) buildRecommendedDiscoverSection(ctx context.Context, userID uuid.UUID, candidates []models.FeedContent, seen map[string]struct{}, rankingLoc *models.Location, limit int) (models.DiscoverSection, int64) {
@@ -1660,7 +1525,7 @@ func isDiscoverMediaCandidate(candidate models.FeedContent) bool {
 	case "video_post", "gig_post":
 		return true
 	default:
-		return candidate.GigSummary != nil
+		return false
 	}
 }
 
@@ -1708,67 +1573,6 @@ func (s *FeedService) GetBookmarkFeed(ctx context.Context, userID uuid.UUID, pag
 	if err != nil {
 		return nil, 0, err
 	}
-	return out, total, nil
-}
-
-// GetGigPostedFeed returns FeedContents for gigs posted by creatorID (Gigs Posted tab).
-func (s *FeedService) GetGigPostedFeed(ctx context.Context, creatorID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
-	if s.gigClient == nil {
-		return nil, 0, errutil.ErrInternal
-	}
-	gigs, total, err := s.gigClient.ListMyPostedGigs(ctx, creatorID, statusFilter, page, pageSize)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(gigs) == 0 {
-		return nil, total, nil
-	}
-	contentIDs := make([]string, 0, len(gigs))
-	for _, j := range gigs {
-		if j == nil || j.ContentId == "" {
-			continue
-		}
-		contentIDs = append(contentIDs, j.ContentId)
-	}
-	if len(contentIDs) == 0 {
-		return nil, total, nil
-	}
-	requester := &requestingUserID
-	out, err := s.batchGetFeedContentsByContentIDs(ctx, contentIDs, requester)
-	if err != nil {
-		return nil, 0, err
-	}
-	return out, total, nil
-}
-
-// GetGigDoneFeed returns FeedContents for gigs completed by userID as the hired pro on someone else's gig (Gigs Done tab).
-func (s *FeedService) GetGigDoneFeed(ctx context.Context, userID, requestingUserID uuid.UUID, page, pageSize int, statusFilter string) ([]models.FeedContent, int64, error) {
-	if s.gigClient == nil {
-		return nil, 0, errutil.ErrInternal
-	}
-	gigs, total, err := s.gigClient.ListCompletedGigsAsPro(ctx, userID, page, pageSize)
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(gigs) == 0 {
-		return nil, total, nil
-	}
-	contentIDs := make([]string, 0, len(gigs))
-	for _, gig := range gigs {
-		if gig == nil || gig.ContentId == "" {
-			continue
-		}
-		contentIDs = append(contentIDs, gig.ContentId)
-	}
-	if len(contentIDs) == 0 {
-		return nil, total, nil
-	}
-	requester := &requestingUserID
-	out, err := s.batchGetFeedContentsByContentIDs(ctx, contentIDs, requester)
-	if err != nil {
-		return nil, 0, err
-	}
-	out = filterPlayablePublicFeedContents(out)
 	return out, total, nil
 }
 
@@ -2083,26 +1887,6 @@ func (s *FeedService) applyContentProjection(video *models.FeedContent, content 
 			PlaceName: location.GetPlaceName(),
 		}
 	}
-	if content.GetGig() != nil {
-		video.GigSummary = contentGigToSummary(content.GetGig())
-	}
-}
-
-func contentGigToSummary(gig *contentv1.GigExtensionSummary) *models.GigSummary {
-	if gig == nil {
-		return nil
-	}
-	return &models.GigSummary{
-		GigID:          gig.GetGigId(),
-		Title:          localizedDisplayText(gig.GetTitle()),
-		EstimatedPrice: gig.GetEstimatedPrice(),
-		AcceptedPrice:  gig.GetAcceptedPrice(),
-		Currency:       gig.GetCurrency(),
-		GigStatus:      gig.GetGigStatus(),
-		QuoteCount:     gig.GetQuoteCount(),
-		LocationName:   gig.GetLocationName(),
-		Urgency:        gigUrgencyString(gig.GetUrgency()),
-	}
 }
 
 func contentTypeFromContentProto(v contentv1.ContentType) string {
@@ -2144,7 +1928,7 @@ func contentVisibilityStringFromProto(visibility contentv1.ContentVisibility) st
 	}
 }
 
-// enrichFeedContents runs interaction state, creator, video summary, and gig summary enrichment on the slice in place.
+// enrichFeedContents runs interaction state, creator and engagement score enrichment on the slice in place.
 func (s *FeedService) enrichFeedContents(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
 	canonical := s.canonicalizeFeedContents(ctx, videos)
 	if len(canonical) == len(videos) {
@@ -2153,7 +1937,6 @@ func (s *FeedService) enrichFeedContents(ctx context.Context, userID uuid.UUID, 
 	s.enrichWithEngagementScores(ctx, videos)
 	s.enrichWithInteractionState(ctx, userID, videos)
 	s.enrichWithCreator(ctx, videos)
-	s.enrichWithGigSummary(ctx, userID, videos)
 }
 
 func (s *FeedService) enrichWithEngagementScores(ctx context.Context, videos []models.FeedContent) {
@@ -2329,53 +2112,6 @@ func (s *FeedService) enrichWithCreator(ctx context.Context, videos []models.Fee
 	}
 }
 
-// enrichWithGigSummary attaches gig summary data for content items that have an
-// associated gig.
-func (s *FeedService) enrichWithGigSummary(ctx context.Context, userID uuid.UUID, videos []models.FeedContent) {
-	if s.gigClient == nil || len(videos) == 0 {
-		return
-	}
-	contentIDs := make([]string, 0, len(videos))
-	for i := range videos {
-		if videos[i].ContentID != "" {
-			contentIDs = append(contentIDs, videos[i].ContentID)
-		}
-	}
-	gigs := s.fetchGigsByContentIDs(ctx, contentIDs)
-	if len(gigs) == 0 {
-		return
-	}
-	openGigIDs := make([]string, 0, len(gigs))
-	for _, gig := range gigs {
-		if gig != nil && gig.Id != "" && gig.Status == gigv1.GigStatus_GIG_STATUS_OPEN {
-			openGigIDs = append(openGigIDs, gig.Id)
-		}
-	}
-	quoteStates := map[string]*gigv1.QuoteStateByGig{}
-	if userID != uuid.Nil && len(openGigIDs) > 0 {
-		states, err := s.gigClient.BatchGetQuoteStatesByQuoter(ctx, openGigIDs, userID.String())
-		if err != nil {
-			log.Printf("Feed: failed to get quote states: %v", err)
-		} else {
-			quoteStates = states
-		}
-	}
-	for i := range videos {
-		if gig := gigs[videos[i].ContentID]; gig != nil {
-			videos[i].ContentType = "gig_post"
-			summary := gigProtoToSummary(gig)
-			if summary != nil {
-				if state := quoteStates[gig.Id]; state != nil {
-					summary.HasQuote = state.HasQuote
-					summary.MyQuoteID = state.QuoteId
-				}
-				isOpen := gig.Status == gigv1.GigStatus_GIG_STATUS_OPEN
-				summary.CanQuote = isOpen && !summary.HasQuote
-			}
-			videos[i].GigSummary = summary
-		}
-	}
-}
 
 func filterPlayablePublicFeedContents(items []models.FeedContent) []models.FeedContent {
 	if len(items) == 0 {
@@ -2392,32 +2128,6 @@ func filterPlayablePublicFeedContents(items []models.FeedContent) []models.FeedC
 		filtered = append(filtered, item)
 	}
 	return filtered
-}
-
-// gigProtoToSummary converts a gig proto to feed model GigSummary.
-func gigProtoToSummary(gig *gigv1.Gig) *models.GigSummary {
-	if gig == nil {
-		return nil
-	}
-	s := &models.GigSummary{
-		GigID:          gig.Id,
-		Title:          localizedDisplayText(gig.Title),
-		EstimatedPrice: gig.EstimatedPrice,
-		AcceptedPrice:  gig.AcceptedPrice,
-		Currency:       gig.Currency,
-		QuoteCount:     gig.TotalQuoteCount,
-		LocationName:   gig.LocationName,
-	}
-	if gig.Status != gigv1.GigStatus_GIG_STATUS_UNSPECIFIED {
-		s.GigStatus = gig.Status.String()
-	}
-	if gig.GigType != gigv1.GigType_GIG_TYPE_UNSPECIFIED {
-		s.GigType = gigTypeString(gig.GigType)
-	}
-	if gig.Urgency != gigv1.GigUrgency_GIG_URGENCY_UNSPECIFIED {
-		s.Urgency = gigUrgencyString(gig.Urgency)
-	}
-	return s
 }
 
 func localizedDisplayText(text *commonv1.LocalizedText) string {
@@ -2451,7 +2161,6 @@ type SharePreviewOutput struct {
 	LikeCount        int64
 	CommentCount     int64
 	ShareCount       int64
-	Gig              *models.GigSummary
 }
 
 // batchGetFeedContentsByContentIDs builds FeedContent payloads for multiple content IDs using batched RPCs.
@@ -2496,7 +2205,6 @@ func (s *FeedService) batchGetFeedContentsByContentIDs(ctx context.Context, cont
 	}
 	s.enrichWithEngagementScores(ctx, out)
 	s.enrichWithCreator(ctx, out)
-	s.enrichWithGigSummary(ctx, userID, out)
 	s.enrichWithInteractionState(ctx, userID, out)
 	return out, nil
 }
@@ -2581,30 +2289,12 @@ func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID s
 			out.Creator = c
 		}
 	}
-	if s.gigClient != nil {
-		gigs := s.fetchGigsByContentIDs(ctx, []string{contentID})
-		if gig := gigs[contentID]; gig != nil {
-			out.GigSummary = gigProtoToSummary(gig)
-		}
-	}
 	if requestingUserID != nil && *requestingUserID != uuid.Nil {
 		v := []models.FeedContent{*out}
 		s.enrichWithInteractionState(ctx, *requestingUserID, v)
 		*out = v[0]
 	}
 	return out, nil
-}
-
-func (s *FeedService) fetchGigsByContentIDs(ctx context.Context, contentIDs []string) map[string]*gigv1.Gig {
-	if s.gigClient == nil || len(contentIDs) == 0 {
-		return nil
-	}
-	gigs, err := s.gigClient.BatchGetGigsByContentIds(ctx, contentIDs)
-	if err != nil {
-		log.Printf("Feed: BatchGetGigsByContentIds failed: %v", err)
-		return nil
-	}
-	return gigs
 }
 
 func (s *FeedService) enqueueFallbackContentID(contentID uuid.UUID) {
@@ -2794,7 +2484,6 @@ func (s *FeedService) GetSharePreview(ctx context.Context, contentID string) (*S
 		LikeCount:    fv.LikeCount,
 		CommentCount: fv.CommentCount,
 		ShareCount:   fv.ShareCount,
-		Gig:          fv.GigSummary,
 	}
 	if fv.HeroMediaSummary != nil {
 		out.ThumbnailURL = fv.HeroMediaSummary.ThumbnailUrl
@@ -2930,9 +2619,6 @@ func discoverCandidatePoolLimit(limit int) int {
 func isSupportedDiscoverSectionType(sectionType string) bool {
 	switch sectionType {
 	case models.DiscoverSectionRecommended,
-		models.DiscoverSectionUrgentGigs,
-		models.DiscoverSectionNearbyGigs,
-		models.DiscoverSectionRemoteAndHybridGigs,
 		models.DiscoverSectionVideos,
 		models.DiscoverSectionPeople,
 		models.DiscoverSectionTopics:
@@ -3216,73 +2902,13 @@ func (s *FeedService) applyGigRadiusPolicy(
 	settings models.FeedDiscoverySettings,
 	viewerLoc *models.Location,
 ) []models.FeedContent {
-	if !settings.ShowOnlyNearbyGigs {
-		return videos
-	}
-	maxDistanceKm := float64(settings.GigRadiusKm)
-	filteredCount := 0
-	bypassCount := 0
-	suppressedNoFreshLocation := 0
-	result := make([]models.FeedContent, 0, len(videos))
-	for _, video := range videos {
-		gigType := normalizedGigType(video.GigSummary)
-		switch gigType {
-		case "":
-			result = append(result, video)
-		case gigTypeRemote, gigTypeHybrid:
-			bypassCount++
-			result = append(result, video)
-		case gigTypeOnsite:
-			if viewerLoc == nil {
-				suppressedNoFreshLocation++
-				continue
-			}
-			if video.Location == nil || !isValidLocation(video.Location) {
-				filteredCount++
-				continue
-			}
-			if video.DistanceKm > maxDistanceKm {
-				filteredCount++
-				continue
-			}
-			result = append(result, video)
-		default:
-			result = append(result, video)
-		}
-	}
-	if filteredCount > 0 || bypassCount > 0 || suppressedNoFreshLocation > 0 {
-		log.Printf(
-			"[gig_radius_policy] nearby_only=%t radius_km=%d removed=%d bypassed_remote_hybrid=%d suppressed_no_fresh_location=%d",
-			settings.ShowOnlyNearbyGigs,
-			settings.GigRadiusKm,
-			filteredCount,
-			bypassCount,
-			suppressedNoFreshLocation,
-		)
-	}
-	return result
-}
-
-const (
-	gigTypeOnsite = "onsite"
-	gigTypeRemote = "remote"
-	gigTypeHybrid = "hybrid"
-)
-
-func normalizedGigType(gig *models.GigSummary) string {
-	if gig == nil {
-		return ""
-	}
-	return strings.TrimSpace(strings.ToLower(gig.GigType))
+	return videos
 }
 
 func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedContent, userID uuid.UUID, loc *models.Location, profile *models.UserEngagementProfile) []models.FeedContent {
 	// Simple scoring for now - will be replaced with ML service
 	hashtagAffinities := parseAffinityMap(profile, func(p *models.UserEngagementProfile) []byte {
 		return p.HashtagAffinities
-	})
-	creatorAffinities := parseAffinityMap(profile, func(p *models.UserEngagementProfile) []byte {
-		return p.CreatorAffinities
 	})
 
 	for i := range videos {
@@ -3326,20 +2952,6 @@ func (s *FeedService) rankFeedItems(ctx context.Context, videos []models.FeedCon
 			score += affinityScore * s.config.AffinityWeight * 100
 		}
 
-		if videos[i].GigSummary != nil {
-			urgencyScore := gigUrgencyScore(videos[i].GigSummary.Urgency)
-			if urgencyScore > 0 {
-				creatorAffinityScore := 0.0
-				if weight, ok := creatorAffinities[videos[i].CreatorID.String()]; ok {
-					creatorAffinityScore = clamp01(weight)
-				}
-				preferenceScore := math.Max(affinityScore, creatorAffinityScore)
-				relevanceGate := 0.6*locationComponent + 0.4*preferenceScore
-				priorityBoost := 100 * 0.20 * urgencyScore * relevanceGate
-				score += priorityBoost
-			}
-		}
-
 		if videos[i].FeedReason != nil {
 			videos[i].FeedReason.Scores["total"] = score
 		}
@@ -3371,7 +2983,7 @@ func rankingLocationForFeedItem(video models.FeedContent) (*models.Location, boo
 }
 
 func shouldExposeExactDistance(video models.FeedContent) bool {
-	return video.GigSummary != nil || strings.EqualFold(strings.TrimSpace(video.ContentType), "gig_post")
+	return strings.EqualFold(strings.TrimSpace(video.ContentType), "gig_post")
 }
 
 func nullStringValue(value sql.NullString) string {
@@ -3408,43 +3020,6 @@ func locationScore(distanceKm float64) float64 {
 		return 0.4
 	}
 	return 0.1
-}
-
-func gigUrgencyString(value gigv1.GigUrgency) string {
-	switch value {
-	case gigv1.GigUrgency_GIG_URGENCY_REGULAR:
-		return "regular"
-	case gigv1.GigUrgency_GIG_URGENCY_HIGH_PRIORITY:
-		return "high_priority"
-	case gigv1.GigUrgency_GIG_URGENCY_URGENT:
-		return "urgent"
-	default:
-		return ""
-	}
-}
-
-func gigTypeString(value gigv1.GigType) string {
-	switch value {
-	case gigv1.GigType_GIG_TYPE_ONSITE:
-		return gigTypeOnsite
-	case gigv1.GigType_GIG_TYPE_REMOTE:
-		return gigTypeRemote
-	case gigv1.GigType_GIG_TYPE_HYBRID:
-		return gigTypeHybrid
-	default:
-		return ""
-	}
-}
-
-func gigUrgencyScore(value string) float64 {
-	switch strings.TrimSpace(value) {
-	case "high_priority":
-		return 0.65
-	case "urgent":
-		return 1.0
-	default:
-		return 0.0
-	}
 }
 
 func parseAffinityMap(profile *models.UserEngagementProfile, selector func(*models.UserEngagementProfile) []byte) map[string]float64 {

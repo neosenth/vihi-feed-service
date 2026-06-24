@@ -259,8 +259,6 @@ type FeedContent struct {
 	// Enriched: hero media URLs + localized body from content-service.
 	HeroMediaSummary *HeroMediaSummary
 
-	// Gig content: set when InternalGigService.BatchGetGigsByContentIds returns
-	// a gig for this content item.
 	GigSummary *GigSummary
 }
 

@@ -22,7 +22,6 @@ type Config struct {
 	Interaction  InteractionConfig
 	Content      ContentServiceConfig
 	User         UserServiceConfig
-	Gig          GigServiceConfig
 	Search       SearchServiceConfig
 	Localization LocalizationServiceConfig
 }
@@ -42,12 +41,6 @@ type InteractionConfig struct {
 
 // ContentServiceConfig holds InternalContentService connection.
 type ContentServiceConfig struct {
-	ServiceURL string
-	Timeout    time.Duration
-}
-
-// GigServiceConfig holds InternalGigService connection (for BatchGetGigsByVideoIds / gig summary in feed).
-type GigServiceConfig struct {
 	ServiceURL string
 	Timeout    time.Duration
 }
@@ -312,10 +305,6 @@ func Load() (*Config, error) {
 			ServiceURL: getEnvOrDefault("USER_SERVICE_URL", "http://localhost:8001"),
 			Timeout:    getEnvAsDurationOrDefault("USER_SERVICE_TIMEOUT", 10*time.Second),
 		},
-		Gig: GigServiceConfig{
-			ServiceURL: getEnvOrDefault("GIG_SERVICE_URL", "http://localhost:8011"),
-			Timeout:    getEnvAsDurationOrDefault("GIG_SERVICE_TIMEOUT", 10*time.Second),
-		},
 		Search: SearchServiceConfig{
 			ServiceURL: getEnvOrDefault("SEARCH_SERVICE_URL", "http://localhost:8005"),
 			Timeout:    getEnvAsDurationOrDefault("SEARCH_SERVICE_TIMEOUT", 10*time.Second),
@@ -409,9 +398,6 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := validateUpstreamServiceURL("USER_SERVICE_URL", c.User.ServiceURL); err != nil {
-		return err
-	}
-	if err := validateUpstreamServiceURL("GIG_SERVICE_URL", c.Gig.ServiceURL); err != nil {
 		return err
 	}
 	if c.Interaction.Enabled {

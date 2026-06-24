@@ -9,7 +9,6 @@ func TestValidateRequiresExplicitFeedDependenciesInCluster(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 	t.Setenv("CONTENT_SERVICE_URL", "")
 	t.Setenv("USER_SERVICE_URL", "")
-	t.Setenv("GIG_SERVICE_URL", "")
 	t.Setenv("INTERACTION_SERVICE_URL", "")
 	t.Setenv("NATS_SUBJECT_EVENTS", "")
 	t.Setenv("NATS_SUBJECT_VIDEO_LIFECYCLE", "")
@@ -40,7 +39,6 @@ func TestValidateRequiresExplicitFeedDependenciesInCluster(t *testing.T) {
 		},
 		Content:     ContentServiceConfig{ServiceURL: "http://localhost:8016", Timeout: 5 * time.Second},
 		User:        UserServiceConfig{ServiceURL: "http://localhost:8001", Timeout: 5 * time.Second},
-		Gig:         GigServiceConfig{ServiceURL: "http://localhost:8011", Timeout: 5 * time.Second},
 		Interaction: InteractionConfig{ServiceURL: "http://localhost:8003", Enabled: true},
 		Feed:        FeedSettings{ProjectionFallbackQueueMax: 500},
 	}
@@ -54,7 +52,6 @@ func TestValidateAllowsClusterFeedDependencies(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 	t.Setenv("CONTENT_SERVICE_URL", "http://content-service:8016")
 	t.Setenv("USER_SERVICE_URL", "http://user-service:8001")
-	t.Setenv("GIG_SERVICE_URL", "http://gig-service:8011")
 	t.Setenv("INTERACTION_SERVICE_URL", "http://interaction-service:8003")
 	t.Setenv("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1")
 	t.Setenv("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1")
@@ -85,7 +82,6 @@ func TestValidateAllowsClusterFeedDependencies(t *testing.T) {
 		},
 		Content:     ContentServiceConfig{ServiceURL: "http://content-service:8016", Timeout: 5 * time.Second},
 		User:        UserServiceConfig{ServiceURL: "http://user-service:8001", Timeout: 5 * time.Second},
-		Gig:         GigServiceConfig{ServiceURL: "http://gig-service:8011", Timeout: 5 * time.Second},
 		Interaction: InteractionConfig{ServiceURL: "http://interaction-service:8003", Enabled: true},
 		Feed:        FeedSettings{ProjectionFallbackQueueMax: 500},
 	}
@@ -136,7 +132,6 @@ func TestValidateRejectsLoopbackFeedMLInCluster(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
 	t.Setenv("CONTENT_SERVICE_URL", "http://content-service:8016")
 	t.Setenv("USER_SERVICE_URL", "http://user-service:8001")
-	t.Setenv("GIG_SERVICE_URL", "http://gig-service:8011")
 	t.Setenv("INTERACTION_SERVICE_URL", "http://interaction-service:8003")
 	t.Setenv("NATS_SUBJECT_EVENTS", "vihi.interaction.engagement.events.v1")
 	t.Setenv("NATS_SUBJECT_VIDEO_LIFECYCLE", "vihi.video.lifecycle.events.v1")
@@ -176,7 +171,6 @@ func validConfigForTest() *Config {
 		},
 		Content:     ContentServiceConfig{ServiceURL: "http://content-service:8016", Timeout: 5 * time.Second},
 		User:        UserServiceConfig{ServiceURL: "http://user-service:8001", Timeout: 5 * time.Second},
-		Gig:         GigServiceConfig{ServiceURL: "http://gig-service:8011", Timeout: 5 * time.Second},
 		Interaction: InteractionConfig{ServiceURL: "http://interaction-service:8003", Enabled: true},
 		Feed:        FeedSettings{ProjectionFallbackQueueMax: 500},
 	}

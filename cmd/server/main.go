@@ -19,7 +19,6 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/consumer"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/gigclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/handler"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/interactionclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/localizationclient"
@@ -50,10 +49,6 @@ func main() {
 	}
 
 	log.Printf("Environment: %s", cfg.Service.Environment)
-	if strings.Contains(cfg.Gig.ServiceURL, "localhost") ||
-		strings.Contains(cfg.Gig.ServiceURL, "127.0.0.1") {
-		log.Printf("WARNING: GIG_SERVICE_URL points to loopback (%s); gig enrichment may fail in containerized deploys", cfg.Gig.ServiceURL)
-	}
 
 	// Connect to PostgreSQL
 	db, err := connectDB(cfg.Database)
@@ -86,7 +81,6 @@ func main() {
 	feedRepo := repository.NewFeedRepository(db)
 	locationRepo := repository.NewLocationRepository(db)
 	contentScoreRepo := repository.NewContentScoreRepository(db)
-	discoverySettingsProjRepo := repository.NewDiscoverySettingsProjRepository(db)
 
 	// Initialize cache
 	feedCache := cache.NewFeedCache(redisClient, cfg.Redis.KeyPrefix)
@@ -108,7 +102,7 @@ func main() {
 	}
 
 	// Initialize consumers (same pattern as vihi-video-worker: Start() no arg, defer Stop())
-	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, contentScoreRepo, contentClient, feedRepo, feedCache, discoverySettingsProjRepo)
+	eventsConsumer := consumer.NewEventsConsumer(&cfg.NATS, contentScoreRepo, contentClient, feedRepo, feedCache)
 	eventsConsumer.Start()
 	defer eventsConsumer.Stop()
 	deletionWorkerCtx, deletionWorkerCancel := context.WithCancel(context.Background())
@@ -126,13 +120,6 @@ func main() {
 	if cfg.User.ServiceURL != "" {
 		feedUserClient = userclient.NewClient(cfg.User.ServiceURL, cfg.User.Timeout)
 		log.Println("User service (InternalUserService) enabled for following feed")
-	}
-
-	// Initialize gig client for feed gig summary (InternalGigService.BatchGetGigsByContentIds)
-	var gigClient *gigclient.Client
-	if cfg.Gig.ServiceURL != "" {
-		gigClient = gigclient.NewClient(cfg.Gig.ServiceURL, cfg.Gig.Timeout)
-		log.Println("Gig service (InternalGigService) enabled for feed gig enrichment")
 	}
 
 	var discoverSearchClient *searchclient.Client
@@ -158,7 +145,6 @@ func main() {
 		cfg.Interaction.Enabled,
 		contentClient,
 		feedUserClient,
-		gigClient,
 		discoverSearchClient,
 		&cfg.Feed,
 		&cfg.FeedML,

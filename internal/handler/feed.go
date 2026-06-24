@@ -15,7 +15,6 @@ import (
 	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
 	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
-	gigv1 "git.xsenth.com/neosenth/vihi-gen-go/gig/v1"
 	"github.com/google/uuid"
 )
 
@@ -267,56 +266,6 @@ func (h *FeedHandler) GetBookmarkFeed(ctx context.Context, req *connect.Request[
 		return nil, errutil.ToConnectError(err)
 	}
 	return connect.NewResponse(&feedv1.GetBookmarkFeedResponse{
-		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
-		Pagination: createPaginationResponse(page, pageSize, total),
-	}), nil
-}
-
-// GetGigPostedFeed returns videos for gigs posted by creator_id (Gigs Posted tab).
-func (h *FeedHandler) GetGigPostedFeed(ctx context.Context, req *connect.Request[feedv1.GetGigPostedFeedRequest]) (*connect.Response[feedv1.GetGigPostedFeedResponse], error) {
-	requestingUserID := middleware.MustGetUserID(ctx)
-	if requestingUserID == uuid.Nil {
-		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
-	}
-	creatorID, err := uuid.Parse(req.Msg.CreatorId)
-	if err != nil || req.Msg.CreatorId == "" {
-		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
-	}
-	page, pageSize := extractPagination(req.Msg.Pagination)
-	statusFilter := ""
-	if req.Msg.StatusFilter != nil {
-		statusFilter = *req.Msg.StatusFilter
-	}
-	videos, total, err := h.feedService.GetGigPostedFeed(ctx, creatorID, requestingUserID, page, pageSize, statusFilter)
-	if err != nil {
-		return nil, errutil.ToConnectError(err)
-	}
-	return connect.NewResponse(&feedv1.GetGigPostedFeedResponse{
-		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
-		Pagination: createPaginationResponse(page, pageSize, total),
-	}), nil
-}
-
-// GetGigDoneFeed returns videos for gigs completed by user_id as the hired pro on someone else's gig (Gigs Done tab).
-func (h *FeedHandler) GetGigDoneFeed(ctx context.Context, req *connect.Request[feedv1.GetGigDoneFeedRequest]) (*connect.Response[feedv1.GetGigDoneFeedResponse], error) {
-	requestingUserID := middleware.MustGetUserID(ctx)
-	if requestingUserID == uuid.Nil {
-		return nil, errutil.ToConnectError(errutil.ErrUnauthorized)
-	}
-	userID, err := uuid.Parse(req.Msg.UserId)
-	if err != nil || req.Msg.UserId == "" {
-		return nil, errutil.ToConnectError(errutil.ErrInvalidInput)
-	}
-	page, pageSize := extractPagination(req.Msg.Pagination)
-	statusFilter := ""
-	if req.Msg.StatusFilter != nil {
-		statusFilter = *req.Msg.StatusFilter
-	}
-	videos, total, err := h.feedService.GetGigDoneFeed(ctx, userID, requestingUserID, page, pageSize, statusFilter)
-	if err != nil {
-		return nil, errutil.ToConnectError(err)
-	}
-	return connect.NewResponse(&feedv1.GetGigDoneFeedResponse{
 		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
 		Pagination: createPaginationResponse(page, pageSize, total),
 	}), nil
@@ -668,12 +617,6 @@ func discoverSectionTypeFromProto(sectionType feedv1.DiscoverSectionType) string
 	switch sectionType {
 	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_RECOMMENDED:
 		return models.DiscoverSectionRecommended
-	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_URGENT_GIGS:
-		return models.DiscoverSectionUrgentGigs
-	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_NEARBY_GIGS:
-		return models.DiscoverSectionNearbyGigs
-	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_REMOTE_AND_HYBRID_GIGS:
-		return models.DiscoverSectionRemoteAndHybridGigs
 	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_VIDEOS:
 		return models.DiscoverSectionVideos
 	case feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_PEOPLE:
@@ -689,12 +632,6 @@ func discoverSectionTypeToProto(sectionType string) feedv1.DiscoverSectionType {
 	switch sectionType {
 	case models.DiscoverSectionRecommended:
 		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_RECOMMENDED
-	case models.DiscoverSectionUrgentGigs:
-		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_URGENT_GIGS
-	case models.DiscoverSectionNearbyGigs:
-		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_NEARBY_GIGS
-	case models.DiscoverSectionRemoteAndHybridGigs:
-		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_REMOTE_AND_HYBRID_GIGS
 	case models.DiscoverSectionVideos:
 		return feedv1.DiscoverSectionType_DISCOVER_SECTION_TYPE_VIDEOS
 	case models.DiscoverSectionPeople:
@@ -729,7 +666,7 @@ func (h *FeedHandler) applyLocalizedText(ctx context.Context, locale string, ite
 	if h.localizationClient == nil || strings.TrimSpace(locale) == "" || len(items) == 0 {
 		return
 	}
-	keys := make([]localizationclient.ResourceKey, 0, len(items)*2)
+	keys := make([]localizationclient.ResourceKey, 0, len(items))
 	for _, item := range items {
 		if item == nil {
 			continue
@@ -739,13 +676,6 @@ func (h *FeedHandler) applyLocalizedText(ctx context.Context, locale string, ite
 				ResourceType: "content",
 				ResourceID:   item.GetContentId(),
 				FieldName:    "body",
-			})
-		}
-		if item.GetGig() != nil && item.GetGig().GetGigId() != "" {
-			keys = append(keys, localizationclient.ResourceKey{
-				ResourceType: "gig",
-				ResourceID:   item.GetGig().GetGigId(),
-				FieldName:    "title",
 			})
 		}
 	}
@@ -760,11 +690,6 @@ func (h *FeedHandler) applyLocalizedText(ctx context.Context, locale string, ite
 		}
 		if text := resolved[localizationclient.ResourceKey{ResourceType: "content", ResourceID: item.GetContentId(), FieldName: "body"}]; hasLocalizedText(text) {
 			item.Body = text
-		}
-		if item.GetGig() != nil {
-			if text := resolved[localizationclient.ResourceKey{ResourceType: "gig", ResourceID: item.GetGig().GetGigId(), FieldName: "title"}]; hasLocalizedText(text) {
-				item.Gig.Title = text
-			}
 		}
 	}
 }
@@ -783,7 +708,6 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 			VisibilityState:    v.VisibilityState,
 			CreatorId:          v.CreatorID.String(),
 			Location:           locationToProto(v.Location),
-			DistanceKm:         publicDistanceKm(v),
 			ViewCount:          v.ViewCount,
 			LikeCount:          v.LikeCount,
 			CommentCount:       v.CommentCount,
@@ -840,39 +764,8 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 		if v.HeroMediaStatus != "" {
 			result[i].HeroMediaStatus = &v.HeroMediaStatus
 		}
-		if v.GigSummary != nil {
-			result[i].Gig = gigSummaryToProto(v.GigSummary)
-		}
 	}
 	return result
-}
-
-func publicDistanceKm(video models.FeedContent) float64 {
-	if video.GigSummary != nil || strings.EqualFold(strings.TrimSpace(video.ContentType), "gig_post") {
-		return video.DistanceKm
-	}
-	return 0
-}
-
-func gigSummaryToProto(j *models.GigSummary) *feedv1.GigSummary {
-	if j == nil {
-		return nil
-	}
-	return &feedv1.GigSummary{
-		GigId:          j.GigID,
-		Title:          localizedText(j.Title, ""),
-		EstimatedPrice: j.EstimatedPrice,
-		AcceptedPrice:  j.AcceptedPrice,
-		Currency:       j.Currency,
-		GigStatus:      j.GigStatus,
-		QuoteCount:     j.QuoteCount,
-		GigType:        protoGigType(j.GigType),
-		LocationName:   j.LocationName,
-		Urgency:        protoGigUrgency(j.Urgency),
-		HasQuote:       j.HasQuote,
-		MyQuoteId:      j.MyQuoteID,
-		CanQuote:       j.CanQuote,
-	}
 }
 
 func localizedText(text string, locale string) *commonv1.LocalizedText {
@@ -887,32 +780,6 @@ func localizedText(text string, locale string) *commonv1.LocalizedText {
 		SourceText:    text,
 		DisplayText:   text,
 		Availability:  commonv1.TranslationAvailability_TRANSLATION_AVAILABILITY_SOURCE,
-	}
-}
-
-func protoGigType(value string) gigv1.GigType {
-	switch strings.TrimSpace(strings.ToLower(value)) {
-	case "onsite":
-		return gigv1.GigType_GIG_TYPE_ONSITE
-	case "remote":
-		return gigv1.GigType_GIG_TYPE_REMOTE
-	case "hybrid":
-		return gigv1.GigType_GIG_TYPE_HYBRID
-	default:
-		return gigv1.GigType_GIG_TYPE_UNSPECIFIED
-	}
-}
-
-func protoGigUrgency(value string) gigv1.GigUrgency {
-	switch strings.TrimSpace(strings.ToLower(value)) {
-	case "regular":
-		return gigv1.GigUrgency_GIG_URGENCY_REGULAR
-	case "high_priority":
-		return gigv1.GigUrgency_GIG_URGENCY_HIGH_PRIORITY
-	case "urgent":
-		return gigv1.GigUrgency_GIG_URGENCY_URGENT
-	default:
-		return gigv1.GigUrgency_GIG_URGENCY_UNSPECIFIED
 	}
 }
 
