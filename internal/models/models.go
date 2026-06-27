@@ -227,6 +227,9 @@ type FeedContent struct {
 	ContentID          string
 	ContentType        string
 	VisibilityState    string
+	// Shoppable Takes: optional service package this video showcases
+	// (booking.v1.ServicePackage.id), copied through from the content row.
+	LinkedPackageID    string
 	CreatorID          uuid.UUID
 	Creator            *CreatorSummary
 	Location           *Location

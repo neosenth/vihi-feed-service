@@ -704,6 +704,7 @@ func feedItemsToProto(videos []models.FeedContent) []*feedv1.FeedItem {
 			ContentId:          v.ContentID,
 			ContentType:        v.ContentType,
 			VisibilityState:    v.VisibilityState,
+			LinkedPackageId:    v.LinkedPackageID,
 			CreatorId:          v.CreatorID.String(),
 			Location:           locationToProto(v.Location),
 			ViewCount:          v.ViewCount,

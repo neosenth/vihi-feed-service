@@ -1796,6 +1796,7 @@ func (s *FeedService) applyContentProjection(video *models.FeedContent, content 
 	video.ContentID = content.GetContentId()
 	video.ContentType = contentTypeFromContentProto(content.GetContentType())
 	video.VisibilityState = visibilityStateFromContentProto(content.GetState(), content.GetVisibility())
+	video.LinkedPackageID = content.GetLinkedPackageId()
 	if creatorID, err := uuid.Parse(content.GetCreatorId()); err == nil {
 		video.CreatorID = creatorID
 	}
