@@ -785,6 +785,24 @@ func (s *FeedService) GetContentByHashtag(ctx context.Context, userID uuid.UUID,
 	return out, total, nil
 }
 
+// GetWatchProsFeed returns recent shoppable pro Takes for the Home "Watch pros
+// at work" rail, hydrated + creator/engagement-enriched into FeedContent.
+func (s *FeedService) GetWatchProsFeed(ctx context.Context, userID uuid.UUID, limit, offset int) ([]models.FeedContent, int64, error) {
+	if s.contentClient == nil {
+		return nil, 0, errutil.ErrInternal
+	}
+	items, err := s.contentClient.ListRecentTakes(ctx, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	out, err := s.contentItemsToFeed(ctx, userID, items, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.enrichFeedContents(ctx, userID, out)
+	return out, int64(len(out)), nil
+}
+
 // GetContentByLocation returns content near the location from content-service.
 func (s *FeedService) GetContentByLocation(ctx context.Context, userID uuid.UUID, lat, lng, radiusKm float64, limit, offset int) ([]models.FeedContent, int64, error) {
 	if s.contentClient == nil {

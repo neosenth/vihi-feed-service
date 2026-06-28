@@ -147,6 +147,21 @@ func (c *Client) GetContentsByHashtag(ctx context.Context, hashtag string, limit
 	return resp.Msg.GetItems(), total, nil
 }
 
+// ListRecentTakes returns recent shoppable pro Takes for the Home "Watch pros
+// at work" rail.
+func (c *Client) ListRecentTakes(ctx context.Context, limit, offset int) ([]*contentv1.Content, error) {
+	req := connect.NewRequest(&contentv1.ListRecentTakesRequest{
+		Limit:  int32(limit),
+		Offset: int32(offset),
+	})
+	req.Header().Set(serviceNameHeader, serviceName)
+	resp, err := c.client.ListRecentTakes(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("InternalContentService ListRecentTakes: %w", err)
+	}
+	return resp.Msg.GetItems(), nil
+}
+
 func (c *Client) GetContentsByLocation(ctx context.Context, lat, lng, radiusKm float64, limit, offset int) ([]*contentv1.Content, int64, error) {
 	page := int32(1)
 	if limit > 0 {

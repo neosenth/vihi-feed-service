@@ -291,6 +291,22 @@ func (h *FeedHandler) GetContentByHashtag(ctx context.Context, req *connect.Requ
 	}), nil
 }
 
+// GetWatchProsFeed returns the Home "Watch pros at work" rail: recent shoppable
+// pro Takes across creators, hydrated into FeedItems.
+func (h *FeedHandler) GetWatchProsFeed(ctx context.Context, req *connect.Request[feedv1.GetWatchProsFeedRequest]) (*connect.Response[feedv1.GetWatchProsFeedResponse], error) {
+	userID, _ := middleware.GetUserID(ctx)
+	page, pageSize := extractPagination(req.Msg.Pagination)
+	offset := (page - 1) * pageSize
+	videos, total, err := h.feedService.GetWatchProsFeed(ctx, userID, pageSize, offset)
+	if err != nil {
+		return nil, errutil.ToConnectError(err)
+	}
+	return connect.NewResponse(&feedv1.GetWatchProsFeedResponse{
+		Items:      h.feedItemsToProto(ctx, req.Msg.GetLocaleContext().GetLocale(), videos),
+		Pagination: createPaginationResponse(page, pageSize, total),
+	}), nil
+}
+
 // GetContentByLocation returns content near the given location.
 func (h *FeedHandler) GetContentByLocation(ctx context.Context, req *connect.Request[feedv1.GetContentByLocationRequest]) (*connect.Response[feedv1.GetContentByLocationResponse], error) {
 	userID, _ := middleware.GetUserID(ctx)
