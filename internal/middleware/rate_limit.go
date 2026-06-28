@@ -63,6 +63,7 @@ func feedProcedureLimit(cfg *config.Config, procedure string) (procedureLimit, b
 	case "/feed.v1.FeedService/GetForYouFeed",
 		"/feed.v1.FeedService/GetFollowingFeed",
 		"/feed.v1.FeedService/GetNearbyFeed",
+		"/feed.v1.FeedService/GetWatchProsFeed", // guest-public: IP-bounded
 		"/feed.v1.FeedService/GetTrendingFeed":
 		return procedureLimit{rpm: cfg.RateLimit.FeedRPM, burst: cfg.RateLimit.FeedBurst}, true
 	case "/feed.v1.FeedService/GetDiscoverHome",

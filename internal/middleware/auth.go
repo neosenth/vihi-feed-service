@@ -27,6 +27,14 @@ const (
 	HeaderServiceName = "X-Service-Name" // Name of the calling service
 )
 
+// guestPublicProcedures are FeedService RPCs reachable WITHOUT an account
+// (guest browsing). Their handlers must tolerate a nil user (degrade to the
+// public, non-personalized view). The gateway has its own matching public
+// allowlist; this is the service-side counterpart.
+var guestPublicProcedures = map[string]bool{
+	"/feed.v1.FeedService/GetWatchProsFeed": true, // public shoppable Takes (Home rail + guest Takes preview)
+}
+
 // AuthInterceptor extracts user ID from request metadata
 // Also supports internal RPCs (service-to-service only)
 func AuthInterceptor(_ *config.Config) connect.UnaryInterceptorFunc {
@@ -62,9 +70,22 @@ func AuthInterceptor(_ *config.Config) connect.UnaryInterceptorFunc {
 				return next(ctx, req)
 			}
 
-			// External FeedService endpoints are always user-authenticated.
+			// External FeedService endpoints are normally user-authenticated, but
+			// a small allowlist is guest-public (catalog/Takes preview browsing).
+			// Those handlers tolerate a nil user (no personalization), so pass
+			// through with whatever identity is present — an authenticated user
+			// still gets their personalized view; a guest gets the public one.
 			userID := req.Header().Get(HeaderUserID)
 			authenticated := req.Header().Get(HeaderAuthenticated)
+
+			if guestPublicProcedures[procedure] {
+				if userID != "" && strings.EqualFold(authenticated, "true") {
+					if uid, err := uuid.Parse(userID); err == nil {
+						ctx = context.WithValue(ctx, userIDKey, uid)
+					}
+				}
+				return next(ctx, req)
+			}
 
 			if userID == "" {
 				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing user identity"))
