@@ -2849,8 +2849,8 @@ func rankingLocationForFeedItem(video models.FeedContent) (*models.Location, boo
 }
 
 // shouldExposeExactDistance reports whether a feed item may surface an exact
-// viewer->content distance. Exact distance was a gig-only affordance; videos
-// never expose it, so this is always false post gig-removal.
+// viewer->content distance. Exact distance was a legacy marketplace affordance;
+// videos never expose it, so this is always false.
 func shouldExposeExactDistance(_ models.FeedContent) bool {
 	return false
 }
