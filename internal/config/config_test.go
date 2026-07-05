@@ -147,6 +147,67 @@ func TestValidateRejectsLoopbackFeedMLInCluster(t *testing.T) {
 	}
 }
 
+func TestSelfBaseURLPrefersBindableHost(t *testing.T) {
+	tests := []struct {
+		name string
+		host string
+		want string
+	}{
+		{name: "empty host falls back to loopback", host: "", want: "http://127.0.0.1:8007"},
+		{name: "wildcard ipv4 falls back to loopback", host: "0.0.0.0", want: "http://127.0.0.1:8007"},
+		{name: "wildcard ipv6 falls back to loopback", host: "::", want: "http://127.0.0.1:8007"},
+		{name: "specific ipv4 host is used", host: "10.1.2.3", want: "http://10.1.2.3:8007"},
+		{name: "hostname is used", host: "feed-service.local", want: "http://feed-service.local:8007"},
+		{name: "specific ipv6 host is bracketed", host: "fd00::1", want: "http://[fd00::1]:8007"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &Config{Service: ServiceConfig{Host: tt.host, Port: 8007}}
+			if got := cfg.SelfBaseURL(); got != tt.want {
+				t.Fatalf("expected %q, got %q", tt.want, got)
+			}
+		})
+	}
+}
+
+func setMinimalLoadEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("DB_USER", "user")
+	t.Setenv("DB_PASSWORD", "secret")
+	t.Setenv("NATS_AUTH_TOKEN", "token")
+	t.Setenv("SEARCH_SERVICE_URL", "")
+	t.Setenv("SEARCH_DISCOVER_ENABLED", "")
+}
+
+func TestLoadSearchDiscoverEnabledDefaultsTrue(t *testing.T) {
+	setMinimalLoadEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if !cfg.Search.DiscoverEnabled {
+		t.Fatal("expected SEARCH_DISCOVER_ENABLED to default to true")
+	}
+	if cfg.Search.ServiceURL != cfg.SelfBaseURL() {
+		t.Fatalf("expected search URL to default to self (%s), got %s", cfg.SelfBaseURL(), cfg.Search.ServiceURL)
+	}
+}
+
+func TestLoadSearchDiscoverEnabledCanBeDisabled(t *testing.T) {
+	setMinimalLoadEnv(t)
+	t.Setenv("SEARCH_DISCOVER_ENABLED", "false")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Search.DiscoverEnabled {
+		t.Fatal("expected SEARCH_DISCOVER_ENABLED=false to disable discover search")
+	}
+}
+
 func validConfigForTest() *Config {
 	return &Config{
 		Service: ServiceConfig{

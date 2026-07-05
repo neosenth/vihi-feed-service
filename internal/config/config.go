@@ -47,8 +47,12 @@ type ContentServiceConfig struct {
 
 // SearchServiceConfig holds SearchService connection for discover metadata.
 type SearchServiceConfig struct {
-	ServiceURL string
-	Timeout    time.Duration
+	// DiscoverEnabled gates the discover trending-searches client
+	// (SEARCH_DISCOVER_ENABLED, default true). When false, Discover simply
+	// omits trending search queries.
+	DiscoverEnabled bool
+	ServiceURL      string
+	Timeout         time.Duration
 }
 
 // LocalizationServiceConfig holds localization-service connection settings.
@@ -127,9 +131,9 @@ type NATSConfig struct {
 
 // FeedMLConfig holds ML service connection settings
 type FeedMLConfig struct {
-	Host                        string
-	Port                        int
-	Timeout                     time.Duration
+	Host    string
+	Port    int
+	Timeout time.Duration
 	// NotificationTimeout is a larger timeout used only for the async
 	// notification-recipient ranking path (heavy DB joins over many
 	// candidates), distinct from the tight real-time feed Timeout.
@@ -306,7 +310,10 @@ func Load() (*Config, error) {
 			Timeout:    getEnvAsDurationOrDefault("USER_SERVICE_TIMEOUT", 10*time.Second),
 		},
 		Search: SearchServiceConfig{
-			ServiceURL: getEnvOrDefault("SEARCH_SERVICE_URL", "http://localhost:8005"),
+			DiscoverEnabled: getEnvAsBoolOrDefault("SEARCH_DISCOVER_ENABLED", true),
+			// SearchService is served by this binary; default to self (loopback).
+			// The env override remains for split deployments.
+			ServiceURL: getEnvOrDefault("SEARCH_SERVICE_URL", ""),
 			Timeout:    getEnvAsDurationOrDefault("SEARCH_SERVICE_TIMEOUT", 10*time.Second),
 		},
 		Localization: LocalizationServiceConfig{
@@ -315,11 +322,29 @@ func Load() (*Config, error) {
 		},
 	}
 
+	if strings.TrimSpace(cfg.Search.ServiceURL) == "" {
+		cfg.Search.ServiceURL = cfg.SelfBaseURL()
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
 	return cfg, nil
+}
+
+// SelfBaseURL returns the base URL of this binary's own HTTP server, used for
+// lanes (e.g. the embedded search service) that call feed RPCs in-process
+// over Connect. When the server binds a specific address that address is
+// used; wildcard binds (empty, 0.0.0.0, ::) fall back to loopback.
+func (c *Config) SelfBaseURL() string {
+	host := strings.TrimSpace(c.Service.Host)
+	if host == "" {
+		host = "127.0.0.1"
+	} else if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(c.Service.Port))
 }
 
 // Validate validates the configuration

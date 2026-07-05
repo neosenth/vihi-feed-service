@@ -27,10 +27,20 @@ import (
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/observability"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/ratelimit"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	searchaccountdeletion "git.xsenth.com/neosenth/vihi-feed-service/internal/search/accountdeletion"
+	searchaggregator "git.xsenth.com/neosenth/vihi-feed-service/internal/search/aggregator"
+	searchcache "git.xsenth.com/neosenth/vihi-feed-service/internal/search/cache"
+	searchapiclient "git.xsenth.com/neosenth/vihi-feed-service/internal/search/client"
+	searchconfig "git.xsenth.com/neosenth/vihi-feed-service/internal/search/config"
+	searchhandler "git.xsenth.com/neosenth/vihi-feed-service/internal/search/handler"
+	searchmiddleware "git.xsenth.com/neosenth/vihi-feed-service/internal/search/middleware"
+	searchobservability "git.xsenth.com/neosenth/vihi-feed-service/internal/search/observability"
+	searchservice "git.xsenth.com/neosenth/vihi-feed-service/internal/search/service"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/searchclient"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
 	"git.xsenth.com/neosenth/vihi-feed-service/internal/userclient"
 	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
+	"git.xsenth.com/neosenth/vihi-gen-go/search/v1/searchv1connect"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -67,13 +77,19 @@ func main() {
 	// Verify Redis connection, but keep Redis as a soft dependency for cache and rate limiting.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// Redis health is tracked on both lanes' gauges: the feed gauge
+	// (feed_soft_dependency_healthy) and the search lane's gauge
+	// (search_soft_dependency_healthy), matching the standalone
+	// search-service's startup behavior.
 	if redisClient != nil {
 		if err := redisClient.Ping(ctx).Err(); err != nil {
 			log.Printf("WARNING: Redis unavailable, continuing in degraded mode: %v", err)
 			observability.SetSoftDependencyHealthy("redis", false)
+			searchobservability.SetSoftDependencyHealthy("redis", false)
 		} else {
 			log.Println("Connected to Redis")
 			observability.SetSoftDependencyHealthy("redis", true)
+			searchobservability.SetSoftDependencyHealthy("redis", true)
 		}
 	}
 
@@ -122,10 +138,16 @@ func main() {
 		log.Println("User service (InternalUserService) enabled for following feed")
 	}
 
+	// Discover trending searches loop back into the embedded search lane by
+	// default (SEARCH_SERVICE_URL defaults to this binary's own base URL).
+	// SEARCH_DISCOVER_ENABLED=false disables the lane's client entirely;
+	// Discover then omits trending search queries.
 	var discoverSearchClient *searchclient.Client
-	if cfg.Search.ServiceURL != "" {
+	if cfg.Search.DiscoverEnabled {
 		discoverSearchClient = searchclient.NewClient(cfg.Search.ServiceURL, cfg.Search.Timeout)
-		log.Println("Search service enabled for discover trending searches")
+		log.Printf("Search service enabled for discover trending searches (url=%s)", cfg.Search.ServiceURL)
+	} else {
+		log.Println("Discover trending searches disabled (SEARCH_DISCOVER_ENABLED=false)")
 	}
 
 	var localizationClient *localizationclient.Client
@@ -164,6 +186,78 @@ func main() {
 	feedHandler := handler.NewFeedHandler(feedService, feedUserClient, localizationClient)
 	internalFeedHandler := handler.NewInternalFeedServiceHandler(feedService)
 
+	// ---------------------------------------------------------------------
+	// Embedded search lane (formerly vihi-search-service).
+	// Serves search.v1.SearchService from this binary. Shares the feed
+	// Redis client (same endpoint/DB; search keeps its own key prefix) and
+	// the feed NATS settings for its account-deletion cleanup consumer.
+	// ---------------------------------------------------------------------
+	searchCfg, err := searchconfig.Load(cfg.SelfBaseURL())
+	if err != nil {
+		log.Fatalf("Failed to load search configuration: %v", err)
+	}
+
+	searchUserClient := searchapiclient.NewUserClient(searchapiclient.UserClientConfig{
+		BaseURL: searchCfg.UserService.URL,
+		Timeout: searchCfg.UserService.Timeout,
+	})
+	// Content/hashtag discovery loops back into this process by default.
+	searchFeedClient := searchapiclient.NewFeedClient(searchapiclient.FeedClientConfig{
+		BaseURL: searchCfg.FeedService.URL,
+		Timeout: searchCfg.FeedService.Timeout,
+	})
+	searchInteractionClient := searchapiclient.NewInteractionClient(searchapiclient.InteractionClientConfig{
+		BaseURL:     searchCfg.InteractionService.URL,
+		Timeout:     searchCfg.InteractionService.Timeout,
+		ServiceName: searchCfg.Service.ServiceName,
+	})
+	log.Printf("Search lane clients initialized (feed=%s user=%s interaction=%s)",
+		searchCfg.FeedService.URL, searchCfg.UserService.URL, searchCfg.InteractionService.URL)
+
+	var searchResultCache *searchcache.RedisCache
+	var searchAutocomplete *searchservice.AutocompleteService
+	if redisClient != nil {
+		if searchCfg.Cache.Enabled {
+			searchResultCache = searchcache.NewRedisCache(redisClient, searchCfg.Redis.KeyPrefix)
+		}
+		searchAutocomplete = searchservice.NewAutocompleteService(redisClient, searchCfg.Redis.KeyPrefix)
+	}
+
+	searchDeletionWorkerCtx, searchDeletionWorkerCancel := context.WithCancel(context.Background())
+	defer searchDeletionWorkerCancel()
+	searchDeletionWorker := searchaccountdeletion.NewWorker(
+		redisClient,
+		searchCfg.Redis.KeyPrefix,
+		cfg.NATS.Servers,
+		cfg.NATS.AuthToken,
+		cfg.NATS.SubjectUserEvents,
+	)
+	if err := searchDeletionWorker.Start(searchDeletionWorkerCtx); err != nil {
+		log.Printf("Account deletion search cleanup worker disabled: %v", err)
+	} else {
+		defer searchDeletionWorker.Stop()
+		log.Println("Account deletion search cleanup worker started")
+	}
+
+	searchSvc := searchservice.NewSearchService(
+		searchUserClient,
+		searchFeedClient,
+		searchaggregator.NewResultAggregator(searchservice.CalculateSimilarity),
+		searchResultCache,
+		searchAutocomplete,
+		searchservice.NewFuzzyMatcher(),
+		searchservice.NewPersonalizer(searchUserClient, searchInteractionClient),
+		searchCfg,
+	)
+	searchHandler := searchhandler.NewSearchHandler(searchSvc)
+
+	// The search lane keeps its own interceptor chain (auth semantics and
+	// rate-limit buckets are search-specific).
+	searchInterceptors := connect.WithInterceptors(
+		searchmiddleware.NewAuthInterceptor(searchCfg),
+		searchmiddleware.NewRateLimitInterceptor(searchCfg, ratelimit.NewRedisLimiter(redisClient, searchCfg.Service.RateLimitKeyPrefix)),
+	)
+
 	// Create interceptors
 	interceptors := connect.WithInterceptors(
 		middleware.AuthInterceptor(cfg),
@@ -171,20 +265,22 @@ func main() {
 	)
 
 	// Create Connect-RPC service path and handler
-	// Create Connect-RPC service path and handler
 	path, connectHandler := feedv1connect.NewFeedServiceHandler(feedHandler, interceptors)
 	internalPath, internalConnectHandler := feedv1connect.NewInternalFeedServiceHandler(internalFeedHandler, interceptors)
+	searchPath, searchConnectHandler := searchv1connect.NewSearchServiceHandler(searchHandler, searchInterceptors)
 
 	// Register reflection service on gRPC
 	reflector := grpcreflect.NewStaticReflector(
 		feedv1connect.FeedServiceName,
 		feedv1connect.InternalFeedServiceName,
+		searchv1connect.SearchServiceName,
 	)
 
 	// Create HTTP mux
 	mux := http.NewServeMux()
 	mux.Handle(path, connectHandler)
 	mux.Handle(internalPath, internalConnectHandler)
+	mux.Handle(searchPath, searchConnectHandler)
 
 	// Enable reflection if configured
 	if cfg.Service.EnableReflection {
@@ -209,15 +305,18 @@ func main() {
 			checks = append(checks, softReadyCheck("redis", func() error {
 				if redisClient == nil {
 					observability.SetSoftDependencyHealthy("redis", false)
+					searchobservability.SetSoftDependencyHealthy("redis", false)
 					return fmt.Errorf("redis unavailable; service is running in degraded mode")
 				}
 				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 				defer cancel()
 				if err := redisClient.Ping(ctx).Err(); err != nil {
 					observability.SetSoftDependencyHealthy("redis", false)
+					searchobservability.SetSoftDependencyHealthy("redis", false)
 					return err
 				}
 				observability.SetSoftDependencyHealthy("redis", true)
+				searchobservability.SetSoftDependencyHealthy("redis", true)
 				return nil
 			}))
 		}
