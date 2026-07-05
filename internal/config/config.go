@@ -177,7 +177,7 @@ type FeedSettings struct {
 	AffinityWeight   float64
 
 	// Share preview (for InternalFeedService.GetSharePreview)
-	ShareLinkBaseURL string // e.g. https://vihi.neosenth.com for app_deep_link
+	ShareLinkBaseURL string // e.g. https://vihi.now for app_deep_link
 
 	// Projection reconciliation (content_scores <- interaction source-of-truth).
 	ProjectionBackfillEnabled   bool
@@ -287,7 +287,7 @@ func Load() (*Config, error) {
 			RecencyWeight:    getEnvAsFloatOrDefault("FEED_RECENCY_WEIGHT", 0.25),
 			AffinityWeight:   getEnvAsFloatOrDefault("FEED_AFFINITY_WEIGHT", 0.25),
 
-			ShareLinkBaseURL:            getEnvOrDefault("SHARE_LINK_BASE_URL", "https://vihi.neosenth.com"),
+			ShareLinkBaseURL:            getEnvOrDefault("SHARE_LINK_BASE_URL", "https://vihi.now"),
 			ProjectionBackfillEnabled:   getEnvAsBoolOrDefault("FEED_PROJECTION_BACKFILL_ENABLED", true),
 			ProjectionBackfillInterval:  getEnvAsDurationOrDefault("FEED_PROJECTION_BACKFILL_INTERVAL", 10*time.Minute),
 			ProjectionBackfillBatchSize: getEnvAsIntOrDefault("FEED_PROJECTION_BACKFILL_BATCH_SIZE", 200),
