@@ -2,15 +2,6 @@
 
 Personalized video feed service for the Vihi platform. Provides For You Page (FYP), Following, Nearby, and Trending feeds with ML-powered recommendations.
 
-This binary also serves `search.v1.SearchService` (the former standalone
-vihi-search-service, merged 2026-07): unified search, autocomplete, and popular
-searches live under `internal/search/` with their own config, interceptor chain,
-and Redis key namespace (`SEARCH_REDIS_KEY_PREFIX`, default `search-service`).
-Search has no database; it reuses this service's Redis connection and NATS
-settings (its account-deletion cleanup consumer keeps the durable
-`vihi-search-service-account-deletion`). See the "Embedded search lane" section
-of `env.example` for its environment variables.
-
 ## Features
 
 - **For You Page (FYP)**: Personalized recommendations based on:
