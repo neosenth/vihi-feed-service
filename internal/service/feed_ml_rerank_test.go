@@ -4,10 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	"github.com/neosenth/vihi-feed-service/internal/config"
+	"github.com/neosenth/vihi-feed-service/internal/mlclient"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	feedv1 "github.com/neosenth/vihi-gen-go/feed/v1"
 	"github.com/google/uuid"
 )
 

@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
+	"github.com/neosenth/vihi-feed-service/internal/config"
+	"github.com/neosenth/vihi-feed-service/internal/contentclient"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/repository"
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 )

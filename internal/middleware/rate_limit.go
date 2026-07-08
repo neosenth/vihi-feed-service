@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/observability"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/ratelimit"
+	"github.com/neosenth/vihi-feed-service/internal/config"
+	"github.com/neosenth/vihi-feed-service/internal/observability"
+	"github.com/neosenth/vihi-feed-service/internal/ratelimit"
 )
 
 var ErrRateLimitExceeded = errors.New("rate limit exceeded")

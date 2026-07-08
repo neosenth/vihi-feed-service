@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
-	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
+	"github.com/neosenth/vihi-feed-service/internal/config"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/repository"
+	"github.com/neosenth/vihi-feed-service/pkg/errutil"
 	"github.com/google/uuid"
 )
 

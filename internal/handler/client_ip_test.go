@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/middleware"
+	"github.com/neosenth/vihi-feed-service/internal/middleware"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 

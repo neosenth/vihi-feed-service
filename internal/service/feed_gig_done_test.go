@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/models"
 )
 
 func TestFilterPlayablePublicFeedContents_RemovesHiddenAndUnplayableItems(t *testing.T) {

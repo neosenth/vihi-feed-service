@@ -7,9 +7,9 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
-	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
-	interactionv1 "git.xsenth.com/neosenth/vihi-gen-go/interaction/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/interaction/v1/interactionv1connect"
+	commonv1 "github.com/neosenth/vihi-gen-go/common/v1"
+	interactionv1 "github.com/neosenth/vihi-gen-go/interaction/v1"
+	"github.com/neosenth/vihi-gen-go/interaction/v1/interactionv1connect"
 )
 
 const serviceNameHeader = "X-Service-Name"

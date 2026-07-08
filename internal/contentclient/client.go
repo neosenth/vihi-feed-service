@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
-	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/content/v1/contentv1connect"
+	commonv1 "github.com/neosenth/vihi-gen-go/common/v1"
+	contentv1 "github.com/neosenth/vihi-gen-go/content/v1"
+	"github.com/neosenth/vihi-gen-go/content/v1/contentv1connect"
 )
 
 const serviceNameHeader = "X-Service-Name"

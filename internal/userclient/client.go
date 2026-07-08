@@ -10,10 +10,10 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
-	userv1 "git.xsenth.com/neosenth/vihi-gen-go/user/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/user/v1/userv1connect"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	commonv1 "github.com/neosenth/vihi-gen-go/common/v1"
+	userv1 "github.com/neosenth/vihi-gen-go/user/v1"
+	"github.com/neosenth/vihi-gen-go/user/v1/userv1connect"
 )
 
 const serviceNameHeader = "X-Service-Name"

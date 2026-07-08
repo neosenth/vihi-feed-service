@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/models"
 )
 
 func TestSeedContentProjectionCreatesProjectionWhenMissing(t *testing.T) {

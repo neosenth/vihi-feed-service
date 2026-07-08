@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/models"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )

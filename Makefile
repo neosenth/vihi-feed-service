@@ -1,7 +1,7 @@
 # Variables
 BINARY_NAME=feed-service
 MAIN_PATH=cmd/server/main.go
-SDK_MODULE=git.xsenth.com/neosenth/vihi-gen-go
+SDK_MODULE=github.com/neosenth/vihi-gen-go
 MIGRATIONS_PATH=migrations
 DATABASE_URL?=postgres://vihi:vihi123@localhost:5432/vihi_feed_db?sslmode=disable
 DOCKER_IMAGE=cr.xsenth.com/neosenth/vihi-feed-service

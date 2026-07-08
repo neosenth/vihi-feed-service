@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	localeutil "git.xsenth.com/neosenth/vihi-feed-service/internal/locale"
-	commonv1 "git.xsenth.com/neosenth/vihi-gen-go/common/v1"
-	localizationv1 "git.xsenth.com/neosenth/vihi-gen-go/localization/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/localization/v1/localizationv1connect"
+	localeutil "github.com/neosenth/vihi-feed-service/internal/locale"
+	commonv1 "github.com/neosenth/vihi-gen-go/common/v1"
+	localizationv1 "github.com/neosenth/vihi-gen-go/localization/v1"
+	"github.com/neosenth/vihi-gen-go/localization/v1/localizationv1connect"
 )
 
 const serviceNameHeader = "X-Service-Name"

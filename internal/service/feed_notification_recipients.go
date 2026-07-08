@@ -6,10 +6,10 @@ import (
 	"sort"
 	"strings"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/mlclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
-	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	"github.com/neosenth/vihi-feed-service/internal/mlclient"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/pkg/errutil"
+	feedv1 "github.com/neosenth/vihi-gen-go/feed/v1"
 	"github.com/google/uuid"
 )
 

@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/contentclient"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/repository"
-	contentv1 "git.xsenth.com/neosenth/vihi-gen-go/content/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/content/v1/contentv1connect"
+	"github.com/neosenth/vihi-feed-service/internal/contentclient"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/repository"
+	contentv1 "github.com/neosenth/vihi-gen-go/content/v1"
+	"github.com/neosenth/vihi-gen-go/content/v1/contentv1connect"
 	"github.com/google/uuid"
 )
 

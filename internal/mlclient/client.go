@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
-	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
+	"github.com/neosenth/vihi-feed-service/internal/config"
+	feedv1 "github.com/neosenth/vihi-gen-go/feed/v1"
+	"github.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
 )
 
 type RecommendationRequest struct {

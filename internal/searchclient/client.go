@@ -9,9 +9,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	searchv1 "git.xsenth.com/neosenth/vihi-gen-go/search/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/search/v1/searchv1connect"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	searchv1 "github.com/neosenth/vihi-gen-go/search/v1"
+	"github.com/neosenth/vihi-gen-go/search/v1/searchv1connect"
 )
 
 const serviceNameHeader = "X-Service-Name"

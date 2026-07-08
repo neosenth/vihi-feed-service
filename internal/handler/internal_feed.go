@@ -4,13 +4,13 @@ import (
 	"context"
 
 	"connectrpc.com/connect"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
-	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
-	"git.xsenth.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
+	"github.com/neosenth/vihi-feed-service/internal/models"
+	feedv1 "github.com/neosenth/vihi-gen-go/feed/v1"
+	"github.com/neosenth/vihi-gen-go/feed/v1/feedv1connect"
 	"github.com/google/uuid"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/service"
-	"git.xsenth.com/neosenth/vihi-feed-service/pkg/errutil"
+	"github.com/neosenth/vihi-feed-service/internal/service"
+	"github.com/neosenth/vihi-feed-service/pkg/errutil"
 )
 
 // InternalFeedServiceHandler implements the InternalFeedService handlers

@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	feedv1 "git.xsenth.com/neosenth/vihi-gen-go/feed/v1"
+	feedv1 "github.com/neosenth/vihi-gen-go/feed/v1"
 )
 
 func TestAppendLaneRecipients_PreservesFollowingOverInterest(t *testing.T) {

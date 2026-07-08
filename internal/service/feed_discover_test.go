@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/config"
-	"git.xsenth.com/neosenth/vihi-feed-service/internal/models"
+	"github.com/neosenth/vihi-feed-service/internal/config"
+	"github.com/neosenth/vihi-feed-service/internal/models"
 	"github.com/google/uuid"
 )
 
