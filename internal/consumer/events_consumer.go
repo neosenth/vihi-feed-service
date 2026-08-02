@@ -95,12 +95,16 @@ func NewEventsConsumer(
 		cfg:              cfg,
 		stopChan:         make(chan struct{}),
 	}
-	if len(cfg.Servers) == 0 || strings.TrimSpace(strings.Join(cfg.Servers, ",")) == "" || strings.TrimSpace(cfg.AuthToken) == "" {
-		log.Printf("JetStream disabled: NATS_SERVERS/NATS_AUTH_TOKEN not configured")
+	if len(cfg.Servers) == 0 || strings.TrimSpace(strings.Join(cfg.Servers, ",")) == "" {
+		log.Printf("JetStream disabled: NATS_SERVERS not configured")
 		return c
 	}
 
-	nc, err := nats.Connect(strings.Join(cfg.Servers, ","), nats.Token(cfg.AuthToken), nats.Name("vihi-feed-service-consumer"))
+	opts := []nats.Option{nats.Name("vihi-feed-service-consumer")}
+	if token := strings.TrimSpace(cfg.AuthToken); token != "" {
+		opts = append(opts, nats.Token(token))
+	}
+	nc, err := nats.Connect(strings.Join(cfg.Servers, ","), opts...)
 	if err != nil {
 		log.Printf("Failed to connect NATS: %v", err)
 		return c

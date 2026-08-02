@@ -364,9 +364,6 @@ func (c *Config) Validate() error {
 	if len(c.NATS.Servers) == 0 || strings.TrimSpace(c.NATS.Servers[0]) == "" {
 		return fmt.Errorf("NATS_SERVERS is required")
 	}
-	if strings.TrimSpace(c.NATS.AuthToken) == "" {
-		return fmt.Errorf("NATS_AUTH_TOKEN is required")
-	}
 	if c.NATS.SubjectEvents == "" {
 		return fmt.Errorf("NATS_SUBJECT_EVENTS is required")
 	}
