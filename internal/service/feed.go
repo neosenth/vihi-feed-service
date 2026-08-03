@@ -1986,7 +1986,7 @@ func (s *FeedService) backfillMissingEngagementScores(
 			BookmarkCount: stats.BookmarkCount,
 		}
 
-		if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
+		if _, upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
 			ctx,
 			contentID,
 			stats.ViewCount,
@@ -2226,7 +2226,7 @@ func (s *FeedService) GetFeedContentByContentID(ctx context.Context, contentID s
 			out.CommentCount = stats.CommentCount
 			out.ShareCount = stats.ShareCount
 			out.BookmarkCount = stats.BookmarkCount
-			if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
+			if _, upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
 				ctx,
 				contentUUID,
 				stats.ViewCount,
@@ -2368,7 +2368,7 @@ func (s *FeedService) ReconcileProjectionBatch(ctx context.Context, filter Proje
 			}
 			continue
 		}
-		if upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
+		changed, upsertErr := s.contentScoreRepo.UpsertEngagementCounts(
 			ctx,
 			id,
 			stats.ViewCount,
@@ -2376,15 +2376,34 @@ func (s *FeedService) ReconcileProjectionBatch(ctx context.Context, filter Proje
 			stats.CommentCount,
 			stats.ShareCount,
 			stats.BookmarkCount,
-		); upsertErr != nil {
+		)
+		if upsertErr != nil {
 			result.Failed++
 			log.Printf("Feed: projection reconcile upsert failed for %s: %v", id, upsertErr)
 			continue
 		}
-		result.Updated++
+		// Only counts rows whose counters actually moved, so an all-quiet pass
+		// reports Updated == 0 and the caller can back off.
+		if changed > 0 {
+			result.Updated++
+		}
 	}
 	return result, nil
 }
+
+// maxProjectionBackfillInterval caps the backfill's adaptive backoff.
+//
+// It is deliberately far above the configured base interval. The projection is
+// maintained in real time by the interaction event consumers; this loop is only
+// a reconciler for counters whose event was lost, and it re-reads
+// content_scores on every pass. On a scale-to-zero deployment the managed
+// Postgres is billed by compute-time and only autosuspends after five idle
+// minutes, so a poll every ten minutes keeps it awake roughly half of every
+// hour even when the service is completely idle. Backing all the way off to an
+// hour turns that into a rounding error. Nothing is lost: drift that appears
+// during a long sleep is repaired on the next pass, and anything the consumers
+// know is stale is queued via enqueueFallbackContentID and picked up then too.
+const maxProjectionBackfillInterval = time.Hour
 
 // RunProjectionBackfill periodically reconciles projection counters with interaction source-of-truth.
 func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.Duration, batchSize int) {
@@ -2394,10 +2413,12 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 	if batchSize <= 0 {
 		batchSize = 200
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 
-	reconcileOnce := func() {
+	// Reports how many projection rows the pass actually corrected, so the loop
+	// can tell a real repair from an all-quiet sweep. Note that "selected" is not
+	// that signal: IncludeRecent always selects the most recently touched rows,
+	// so it is non-zero whenever any content exists at all.
+	reconcileOnce := func() int {
 		result, err := s.ReconcileProjectionBatch(ctx, ProjectionReconcileFilter{
 			Limit:         batchSize,
 			IncludeRecent: true,
@@ -2407,9 +2428,9 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 			if err != errutil.ErrUnavailable {
 				log.Printf("Feed: projection reconcile failed: %v", err)
 			}
-			return
+			return 0
 		}
-		if result.Selected > 0 {
+		if result.Updated > 0 || result.Failed > 0 {
 			log.Printf(
 				"Feed: projection reconcile batch selected=%d updated=%d failed=%d",
 				result.Selected,
@@ -2417,15 +2438,29 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 				result.Failed,
 			)
 		}
+		return result.Updated
 	}
 
 	reconcileOnce()
+
+	// A timer, not a ticker: the delay changes between iterations.
+	delay := interval
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			reconcileOnce()
+		case <-timer.C:
+			if reconcileOnce() > 0 {
+				delay = interval
+			} else if delay < maxProjectionBackfillInterval {
+				delay *= 2
+				if delay > maxProjectionBackfillInterval {
+					delay = maxProjectionBackfillInterval
+				}
+			}
+			timer.Reset(delay)
 		}
 	}
 }

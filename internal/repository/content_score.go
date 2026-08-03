@@ -249,7 +249,14 @@ func (r *ContentScoreRepository) IncrementBookmarkCount(ctx context.Context, con
 }
 
 // UpsertEngagementCounts upserts only aggregate counters, preserving other projection fields.
-func (r *ContentScoreRepository) UpsertEngagementCounts(ctx context.Context, contentID uuid.UUID, viewCount, likeCount, commentCount, shareCount, bookmarkCount int64) error {
+// It returns the number of rows it actually wrote: 1 when the row was inserted
+// or a counter genuinely moved, 0 when the projection already matched. The
+// merge is monotonic (GREATEST), so a counter can only change when the incoming
+// value is larger — the DO UPDATE ... WHERE below says exactly that. Skipping
+// the no-op write keeps updated_at (and therefore ListRecentContentIDs
+// ordering) stable, and gives the backfill loop a true "found work" signal to
+// drive its polling backoff.
+func (r *ContentScoreRepository) UpsertEngagementCounts(ctx context.Context, contentID uuid.UUID, viewCount, likeCount, commentCount, shareCount, bookmarkCount int64) (int64, error) {
 	query := `
 		INSERT INTO content_scores (content_id, view_count, like_count, comment_count, share_count, bookmark_count)
 		VALUES ($1, GREATEST(0, $2), GREATEST(0, $3), GREATEST(0, $4), GREATEST(0, $5), GREATEST(0, $6))
@@ -260,9 +267,21 @@ func (r *ContentScoreRepository) UpsertEngagementCounts(ctx context.Context, con
 			share_count = GREATEST(0, content_scores.share_count, EXCLUDED.share_count),
 			bookmark_count = GREATEST(0, content_scores.bookmark_count, EXCLUDED.bookmark_count),
 			updated_at = NOW()
+		WHERE EXCLUDED.view_count > content_scores.view_count
+			OR EXCLUDED.like_count > content_scores.like_count
+			OR EXCLUDED.comment_count > content_scores.comment_count
+			OR EXCLUDED.share_count > content_scores.share_count
+			OR EXCLUDED.bookmark_count > content_scores.bookmark_count
 	`
-	_, err := r.db.ExecContext(ctx, query, contentID, viewCount, likeCount, commentCount, shareCount, bookmarkCount)
-	return err
+	res, err := r.db.ExecContext(ctx, query, contentID, viewCount, likeCount, commentCount, shareCount, bookmarkCount)
+	if err != nil {
+		return 0, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, nil
+	}
+	return affected, nil
 }
 
 // ListRecentContentIDs returns recently updated projection keys for reconciliation.
