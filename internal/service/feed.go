@@ -2441,10 +2441,16 @@ func (s *FeedService) RunProjectionBackfill(ctx context.Context, interval time.D
 		return result.Updated
 	}
 
-	reconcileOnce()
-
-	// A timer, not a ticker: the delay changes between iterations.
-	delay := interval
+	// No reconcile at startup, and start at the ceiling rather than the base
+	// interval: a pass here would query Postgres on every cold start -- including
+	// boots caused by bots hitting the marketing site -- and on scale-to-zero
+	// that wakes the database before any user has asked for anything. The
+	// backfill only repairs projection rows that a live write already produced,
+	// so a delayed pass is delayed, not lost. See LAZY_DB_PLAN.md.
+	//
+	// A ~15-minute container never reaches this first tick unless real traffic
+	// keeps it alive, which is exactly when reconciling is worth doing.
+	delay := maxProjectionBackfillInterval
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	for {
